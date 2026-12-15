@@ -89,13 +89,15 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
                     && m.path("synthetic").isBoolean() && m.path("synthetic").booleanValue()
                     && tenant.equals(m.path("tenant").textValue()) && m.path("files").isObject()
                     && m.path("snapshot_id").isTextual() && !m.path("snapshot_id").asText().isBlank()
-                    && m.path("period").asText().matches("[0-9]{4}-[0-9]{2}"), "MANIFEST");
+                    && !m.path("snapshot_id").asText().contains("\0"), "MANIFEST");
+            require(m.path("period").asText().matches("[0-9]{4}-[0-9]{2}"), "MANIFEST_PERIOD");
             return m;
         } catch (IOException e) { throw new Csv.Invalid("MANIFEST_JSON", 0); }
     }
 
     static Snapshot parse(Map<String,byte[]> files, String tenant) {
         byte[] manifest = files.get(MANIFEST);
+        require(manifest != null, "MANIFEST");
         JsonNode m = metadata(manifest, tenant);
         var digests = m.path("files");
         require(files.size() == digests.size() + 1, "FILES");
@@ -103,8 +105,18 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
             byte[] content = files.get(entry.getKey());
             require(content != null && sha(content).equals(entry.getValue().textValue()), "HASH");
         });
-        YearMonth period = YearMonth.parse(m.get("period").asText());
-        LocalDate cutoff = date(m.path("as_of").asText());
+        YearMonth period;
+        LocalDate cutoff;
+        try {
+            period = YearMonth.parse(m.get("period").asText());
+        } catch (DateTimeException e) {
+            throw new Csv.Invalid("MANIFEST_PERIOD", 0);
+        }
+        try {
+            cutoff = date(m.path("as_of").asText());
+        } catch (DateTimeException | Csv.Invalid e) {
+            throw new Csv.Invalid("MANIFEST_AS_OF", 0);
+        }
         var snapshot = new Snapshot(m.get("snapshot_id").asText(), period, sha(manifest), files, new TreeMap<>());
         var invoices = new HashMap<String,Account>();
         for (String file : List.of("contracts.csv","coverage.csv","service_events.csv","invoices.csv","payments.csv")) {
