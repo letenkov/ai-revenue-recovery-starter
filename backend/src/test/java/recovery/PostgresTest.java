@@ -10,6 +10,9 @@ import javax.sql.DataSource;
 import java.nio.file.*;
 import java.sql.*;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -112,6 +115,94 @@ class PostgresTest {
                     select j.id from import_job j join audit_event a
                     on a.tenant=j.tenant and a.correlation_id=j.id
                     where j.tenant=? and j.status='SUCCEEDED' and a.action='IMPORT'
+                    """));
+        }
+    }
+
+    private void awaitBothCalculations(Connection gate, Future<?> first, Future<?> second) throws Exception {
+        // Match the exact lock held by this session, even when other tests run concurrently.
+        try (var query = gate.prepareStatement("""
+                select count(distinct w.pid) from pg_locks g join pg_locks w
+                using (locktype, database, classid, objid, objsubid)
+                where g.pid=pg_backend_pid() and g.locktype='advisory' and g.granted
+                  and not w.granted and w.mode='ExclusiveLock'
+                """)) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < deadline) {
+                for (var run : java.util.List.of(first, second)) {
+                    if (run.isDone()) {
+                        run.get(); // surface worker exceptions before reporting a missing lock
+                        fail("Calculation completed while the tenant/month lock was held");
+                    }
+                }
+                try (var rows = query.executeQuery()) {
+                    assertTrue(rows.next());
+                    if (rows.getInt(1) == 2) return;
+                }
+                Thread.sleep(20);
+            }
+            fail("Two PostgreSQL sessions did not queue on the tenant/month lock");
+        }
+    }
+
+    @Test void concurrentSnapshotsKeepBothRevisions() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "admin", ADMIN));
+            var controller = new RecoveryService(db, new Identity(tenant, "controller", CONTROLLER));
+            var analyst = new RecoveryService(db, new Identity(tenant, "analyst", ANALYST));
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            String quote = decode(batch.files().get("contracts/C-A.md"));
+            writeBatch(batch, "one");
+            admin.importBatch(dir);
+            controller.approve("one", "C-A", "C-A-V1", quote, "test");
+            CoreTest.change(batch.files(), "invoices.csv", decode(batch.files().get("invoices.csv"))
+                    .replace("I-A,C-A,2026-11,150000.00", "I-A,C-A,2026-11,200000.00"));
+            writeBatch(batch, "two");
+            admin.importBatch(dir);
+            controller.approve("two", "C-A", "C-A-V1", quote, "test");
+
+            var workers = Executors.newFixedThreadPool(2);
+            try (var gate = db.getConnection()) {
+                gate.setAutoCommit(false);
+                try (var lock = gate.prepareStatement("select pg_advisory_xact_lock(hashtext(?),hashtext(?))")) {
+                    lock.setString(1, tenant);
+                    lock.setString(2, batch.period().toString());
+                    lock.execute();
+                }
+                var first = workers.submit(() -> analyst.reconcile("one"));
+                var second = workers.submit(() -> analyst.reconcile("two"));
+                awaitBothCalculations(gate, first, second);
+                gate.rollback(); // release both waiters without assuming their acquisition order
+                assertEquals("117500.00", first.get(10, TimeUnit.SECONDS).get("C-A").gap().toPlainString());
+                assertEquals("67500.00", second.get(10, TimeUnit.SECONDS).get("C-A").gap().toPlainString());
+            } finally {
+                workers.shutdownNow();
+            }
+
+            String order = scalar(db, """
+                    select string_agg(resource, ',' order by id) from audit_event
+                    where tenant=? and action='RECONCILE'
+                    """);
+            assertTrue("one,two".equals(order) || "two,one".equals(order), order);
+            String[] published = order.split(",");
+            String current = """
+                    select c.snapshot_id from finding f join calculation c
+                    on c.tenant=f.tenant and c.id=f.current_revision
+                    where f.tenant=? and f.contract_id='C-A' and f.row_version=1
+                    """;
+            assertEquals(published[1], scalar(db, current));
+            analyst.reconcile(published[0]);
+            assertEquals(published[1], scalar(db, current));
+            assertEquals("1", scalar(db, "select count(*) from finding where tenant=?"));
+            assertEquals("16", scalar(db, "select count(*) from calculation where tenant=?"));
+            assertEquals("16", scalar(db, "select count(*) from audit_event where tenant=? and action='CALCULATION'"));
+            assertEquals("2", scalar(db, """
+                    select count(distinct input_hash) from calculation
+                    where tenant=? and contract_id='C-A' and outcome='CANDIDATE'
+                      and evidence->>'snapshot'=snapshot_id
+                      and ((snapshot_id='one' and gap=117500.00) or (snapshot_id='two' and gap=67500.00))
                     """));
         }
     }
