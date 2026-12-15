@@ -178,7 +178,16 @@ class CoreTest {
         assertThrows(Csv.Invalid.class, () -> decode(new byte[]{(byte)0xff}));
     }
 
+    @Test void excerptsPreserveLogicalCsvRows() {
+        String row = "\"two\nlines\",\"a\"\"b\"";
+        String csv = "x,y\r\n" + row + "\r\nlast,record";
+        assertEquals(row, Csv.excerpt(csv, 2, 2));
+        assertEquals("last,record", Csv.excerpt(csv, 2, 3));
+        assertThrows(Csv.Invalid.class, () -> Csv.excerpt(csv, 2, 4));
+    }
+
     @Test void roleDeniedBeforeDatabase() {
+        assertThrows(SecurityException.class, () -> new FindingReader(null, new Identity("DEMO","admin",Identity.Role.ADMIN)));
         var service = new RecoveryService(null, new Identity("DEMO","admin",Identity.Role.ADMIN));
         assertThrows(SecurityException.class, () -> service.approve("s","c","v","quote","reason"));
         assertThrows(SecurityException.class, () -> service.reconcile("s"));

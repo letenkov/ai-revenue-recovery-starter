@@ -7,7 +7,7 @@
 
 ## Реализация MVP
 
-[Текущий статус и план продолжения](STATUS.md)
+[Текущий статус и план продолжения](STATUS.md) · [Журнал изменений](CHANGELOG.md)
 
 - [Задачи M2](docs/01-project/11-m2-plan.md) · [Локальный HTTPS API](backend/README.md#локальный-api-m2)
 - [План M0–M4 и backlog RA-01…14](docs/01-project/10-mvp-plan.md)

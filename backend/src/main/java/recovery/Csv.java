@@ -17,7 +17,24 @@ final class Csv {
     }
 
     static void read(String text, int columns, BiConsumer<Integer,List<String>> accept) {
-        int row = 1;
+        scan(text, columns, (row, fields, start, end) -> accept.accept(row, fields));
+    }
+
+    private interface RecordConsumer {
+        void accept(int row, List<String> fields, int start, int end);
+    }
+
+    static String excerpt(String text, int columns, int number) {
+        String[] result = new String[1];
+        scan(text, columns, (row, fields, start, end) -> {
+            if (row == number) result[0] = text.substring(start, end);
+        });
+        if (result[0] == null) throw new Invalid("MISSING_RECORD", number);
+        return result[0];
+    }
+
+    private static void scan(String text, int columns, RecordConsumer accept) {
+        int row = 1, start = 0;
         var fields = new ArrayList<String>();
         var value = new StringBuilder();
         boolean quoted = false, closed = false;
@@ -41,10 +58,12 @@ final class Csv {
                 closed = false;
                 if (fields.size() > columns) throw new Invalid("COLUMN_COUNT", row);
                 if (ch == ',') continue;
+                int end = i;
                 if (ch == '\r' && (i + 1 == text.length() || text.charAt(++i) != '\n'))
                     throw new Invalid("LINE_END", row);
                 if (fields.size() != columns) throw new Invalid("COLUMN_COUNT", row);
-                accept.accept(row++, List.copyOf(fields));
+                accept.accept(row++, List.copyOf(fields), start, end);
+                start = i + 1;
                 fields.clear();
             } else if (closed) throw new Invalid("AFTER_QUOTE", row);
             else if (ch == '"') {

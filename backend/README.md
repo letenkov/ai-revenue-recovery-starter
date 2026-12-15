@@ -138,6 +138,28 @@ run=$(request_job "$analyst_token" -H 'Idempotency-Key: demo-run-1' -H 'Content-
 request_job "$analyst_token" "$api/jobs/$run"
 ```
 
+### Проверка находок
+
+В том же терминале повторяйте `request_job "$analyst_token" "$api/jobs/$run"` до SUCCEEDED или FAILED. После успешной сверки на чистом стенде с подтверждённым C-A выполните
+
+```sh
+findings=$(request_job "$analyst_token" "$api/findings?period=2026-11")
+printf '%s\n' "$findings" | python3 -m json.tool
+finding_id=$(printf '%s' "$findings" | python3 -c 'import json,sys; print(next(f["id"] for f in json.load(sys.stdin)["items"] if f["contractId"] == "C-A"))')
+card=$(request_job "$analyst_token" "$api/findings/$finding_id")
+printf '%s\n' "$card" | python3 -m json.tool
+printf '%s' "$card" | python3 -c 'import json,sys; print(*json.load(sys.stdin)["evidenceIds"], sep="\n")' |
+while IFS= read -r evidence_id; do
+  request_job "$analyst_token" "$api/evidence/$evidence_id" | python3 -m json.tool
+done
+```
+
+Для C-A ожидаются `CANDIDATE`, `potential` равный строке `"117500.00"` и валюта RUB. В доказательствах проверьте запись `S-A,C-A,2026-11,147,ACCEPTED` и цитату о тарифе. Если подтверждений нет, список на чистом стенде будет пустым. После подтверждения повторите расчёт с новым ключом.
+
+Список требует один параметр `period` в формате YYYY-MM. Порядок выдачи — по убыванию суммы, затем по ID. При более чем 100 находках возвращаются первые 100 и `truncated=true`. Карточка показывает текущую активную ревизию. Сохраняйте `revisionId` и `evidenceIds` из одного ответа. Ссылки на доказательства остаются привязаны к этой ревизии после пересчёта.
+
+### Завершение проверки API
+
 После проверки остановите сервер и удалите временный архив и сертификат.
 
 ```sh
@@ -153,6 +175,9 @@ unset token controller_token controller_digest analyst_token digest analyst_dige
 | POST /api/v1/runs | ANALYST | 202, задание расчёта |
 | POST /api/v1/contract-terms/{termId}/approval | CONTROLLER, автор черновика | 200, termId и APPROVED |
 | GET /api/v1/jobs/{jobId} | ADMIN для импорта, ANALYST для расчёта, AUDITOR для обоих | 200, id, status и correlationId |
+| GET /api/v1/findings?period=YYYY-MM | ANALYST, CONTROLLER, AUDITOR | 200, items и truncated |
+| GET /api/v1/findings/{findingId} | ANALYST, CONTROLLER, AUDITOR | 200, карточка с revisionId и evidenceIds |
+| GET /api/v1/evidence/{evidenceId} | ANALYST, CONTROLLER, AUDITOR | 200, фрагмент, путь, SHA-256 и позиция |
 
 POST imports и runs требуют один непустой Idempotency-Key до 256 символов. Область ключа — клиент и операция. Сравниваются байты ZIP без multipart-обёртки или нормализованные поля JSON. Для другого содержимого с тем же ключом возвращается 409. Без Bearer ответ 401, без прав 403, для чужого или неизвестного объекта 404. Ошибка параметров или несовпадение периода даёт 422. Ошибки содержимого ZIP определяются асинхронно. При FAILED код причины доступен в api_job.error_code и аудите JOB_FAILED по correlationId.
 

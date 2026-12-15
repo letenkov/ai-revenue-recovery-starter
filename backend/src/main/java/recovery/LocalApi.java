@@ -31,6 +31,9 @@ import java.util.*;
 @DependsOnDatabaseInitialization
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 class LocalApi {
+    private static final String FINDINGS = "/api/v1/findings";
+    private static final String CARD = FINDINGS + "/{findingId}";
+    private static final String EVIDENCE = "/api/v1/evidence/{evidenceId}";
     private static final String APPROVAL = "/api/v1/contract-terms/{termId}/approval";
     private final DataSource db;
 
@@ -94,6 +97,8 @@ class LocalApi {
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
                         .requestMatchers(HttpMethod.POST, APPROVAL).hasRole("CONTROLLER")
+                        .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE)
+                            .hasAnyRole("ANALYST", "CONTROLLER", "AUDITOR")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized)
                         .accessDeniedHandler((req, res, ex) ->
@@ -173,6 +178,28 @@ class LocalApi {
         };
     }
 
+    @GetMapping(FINDINGS)
+    FindingReader.FindingList findings(HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        String[] periods = request.getParameterValues("period");
+        Snapshot.require(periods != null && periods.length == 1 && request.getParameterMap().size() == 1, "PERIOD");
+        return new FindingReader(db, principal.getAttribute("identity")).list(periods[0]);
+    }
+
+    @GetMapping(CARD)
+    FindingReader.Finding finding(@PathVariable String findingId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        Snapshot.require(request.getParameterMap().isEmpty(), "QUERY");
+        return new FindingReader(db, principal.getAttribute("identity")).get(findingId);
+    }
+
+    @GetMapping(EVIDENCE)
+    FindingReader.Fragment evidence(@PathVariable String evidenceId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        Snapshot.require(request.getParameterMap().isEmpty(), "QUERY");
+        return new FindingReader(db, principal.getAttribute("identity")).evidence(evidenceId);
+    }
+
     @GetMapping("/api/v1/jobs/{jobId}")
     ResponseEntity<?> job(@PathVariable String jobId, @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal)
             throws Exception {
@@ -192,6 +219,6 @@ class LocalApi {
 
     @ExceptionHandler(SQLException.class)
     ResponseEntity<Problem> unavailable() {
-        return ResponseEntity.status(503).body(new Problem("UNAVAILABLE", "Job store unavailable"));
+        return ResponseEntity.status(503).body(new Problem("UNAVAILABLE", "Storage unavailable"));
     }
 }

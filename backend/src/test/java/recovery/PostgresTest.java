@@ -73,6 +73,55 @@ class PostgresTest {
         }
     }
 
+    @Test void findingListIsBoundedAndAudited() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            var files = batch.files();
+            var contracts = new StringBuilder(decode(files.get("contracts.csv")).stripTrailing());
+            var coverage = new StringBuilder(decode(files.get("coverage.csv")).stripTrailing());
+            for (int i = 0; i <= 100; i++) {
+                contracts.append("\nextra-").append(i)
+                        .append(",v1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,PENDING,contracts/C-A.md");
+                coverage.append("\nextra-").append(i)
+                        .append(",2026-11,true,true,2026-12-15,2026-12-05,NONE,DEMO-DATA-OWNER");
+            }
+            files.put("contracts.csv", contracts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            files.put("coverage.csv", coverage.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var manifest = (ObjectNode) JSON.readTree(files.get(MANIFEST));
+            var hashes = (ObjectNode) manifest.get("files");
+            hashes.put("contracts.csv", sha(files.get("contracts.csv")));
+            hashes.put("coverage.csv", sha(files.get("coverage.csv")));
+            files.put(MANIFEST, JSON.writeValueAsBytes(manifest));
+            writeBatch(batch, "many");
+            new RecoveryService(db, new Identity(tenant, "loader", ADMIN)).importBatch(dir);
+            var controller = new RecoveryService(db, new Identity(tenant, "reviewer", CONTROLLER));
+            var analyst = new RecoveryService(db, new Identity(tenant, "runner", ANALYST));
+            var reader = new FindingReader(db, new Identity(tenant, "observer", AUDITOR));
+            String quote = decode(files.get("contracts/C-A.md"));
+            for (int i = 0; i < 100; i++)
+                controller.approve("many", "extra-" + i, "v1", quote, "Synthetic review");
+            analyst.reconcile("many");
+            var first = reader.list("2026-11");
+            assertEquals(100, first.items().size());
+            assertFalse(first.truncated());
+            controller.approve("many", "extra-100", "v1", quote, "Synthetic review");
+            analyst.reconcile("many");
+            var next = reader.list("2026-11");
+            assertEquals(100, next.items().size());
+            assertTrue(next.truncated());
+            assertEquals(next, reader.list("2026-11"));
+            var item = next.items().getFirst();
+            assertEquals(item, reader.get(item.id().toString()));
+            reader.evidence(item.evidenceIds().getFirst());
+            assertEquals("3", scalar(db, """
+                    select count(distinct action) from audit_event where tenant=? and actor='observer'
+                    and action in ('FINDING_LIST','FINDING_READ','EVIDENCE_READ')
+                    """));
+        }
+    }
+
     @Test void concurrentSubmissionAndWorkerRecovery() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
