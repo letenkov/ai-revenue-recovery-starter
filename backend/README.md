@@ -65,3 +65,38 @@ RR_ACTOR=demo-analyst RR_ROLE=ANALYST java -jar "$jar" run DEMO-2026-11
 - Одна транзакция фиксирует snapshot, исходные файлы, результат задания и аудит. После отказа сохраняется только метаинформация об ошибке и аудит. Повтор того же manifest возвращает исходный UUID. Изменение байтов при том же snapshot_id требует нового идентификатора.
 - Условия привязаны к снимку. Цитата хранится со смещением в UTF-16 от нуля. Перед расчётом повторно проверяются хеши и цитаты. Входной хеш включает manifest, договор, правило, алгоритм и подтверждения. Снимок хранит точные CSV, при чтении они снова разбираются. Доказательства в calculation.evidence содержат ссылки на записи, цитаты и хеши.
 - Расчёты одного tenant и месяца сериализуются транзакционной блокировкой. Расчёт с новым хешем создаёт ревизию. Первый положительный gap открывает finding. Активны только дела, у которых текущая ревизия CANDIDATE. Повтор прежнего хеша возвращает результат запрошенного снимка и не меняет указатель на текущую ревизию.
+
+## Локальный API M2
+
+Запуск из backend после сборки и migrate с переменными DB_URL, DB_USER и DB_PASSWORD. Нужны JDK 21 с keytool, OpenSSL, shasum и curl. Только для синтетики. Команды создают временный сертификат и случайный токен для чтения задания импорта в DEMO. Запустите в одном терминале.
+
+```sh
+jar=target/revenue-recovery-0.1.0.jar
+job=$(RR_TENANT=DEMO RR_ACTOR=demo-admin RR_ROLE=ADMIN java -jar "$jar" import ../fixtures | grep -E '^[0-9a-f-]{36}$')
+tls_dir=$(mktemp -d)
+export SERVER_SSL_KEY_STORE="file:$tls_dir/local.p12"
+export SERVER_SSL_KEY_STORE_PASSWORD=$(openssl rand -hex 24)
+keytool -genkeypair -alias local -keystore "$tls_dir/local.p12" -storetype PKCS12 \
+  -storepass:env SERVER_SSL_KEY_STORE_PASSWORD -keyalg RSA -dname CN=localhost \
+  -ext SAN=ip:127.0.0.1 -validity 1
+keytool -exportcert -alias local -keystore "$tls_dir/local.p12" \
+  -storepass:env SERVER_SSL_KEY_STORE_PASSWORD -rfc -file "$tls_dir/local.pem"
+token=$(openssl rand -hex 32)
+digest=$(printf %s "$token" | shasum -a 256 | cut -d' ' -f1)
+export RR_API_IDENTITIES="[{\"tenant\":\"DEMO\",\"actor\":\"local-admin\",\"role\":\"ADMIN\",\"sha256\":\"$digest\"}]"
+java -jar "$jar" serve-local &
+api_pid=$!
+```
+
+После запуска сервера проверьте ответ. При успешном импорте получите id задания, статус SUCCEEDED и correlationId.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$token" | curl -fsS --cacert "$tls_dir/local.pem" \
+  -H @- "https://127.0.0.1:8080/api/v1/jobs/$job"
+kill "$api_pid"
+unset token digest RR_API_IDENTITIES SERVER_SSL_KEY_STORE SERVER_SSL_KEY_STORE_PASSWORD
+```
+
+После остановки удалите временные файлы сертификата из каталога `$tls_dir`. Не сохраняйте токены в репозитории. Массив RR_API_IDENTITIES задаёт соответствие SHA-256 токена, клиента, сотрудника и роли. Пустой список, неизвестная роль и повторный хеш запрещены. Для отзыва токена удалите запись и перезапустите процесс. Автоматического истечения срока у локальных токенов нет.
+
+Доступ к GET /api/v1/jobs/{jobId} разрешён ADMIN и AUDITOR своего клиента. Для других ролей ответ 403, без действующего Bearer 401, для неизвестного или чужого задания 404. Успешное чтение добавляет JOB_READ в audit_event. Для обычных команд CLI веб-сервер не запускается.

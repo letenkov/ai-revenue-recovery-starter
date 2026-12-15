@@ -34,7 +34,7 @@ final class RecoveryService {
         }
     }
 
-    // Every statement is scoped by the trusted launcher's tenant in position 1.
+    // Every statement is scoped by the authenticated tenant in position 1.
     private PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
         var statement = c.prepareStatement(sql);
         statement.setString(1, user.tenant());
@@ -49,6 +49,21 @@ final class RecoveryService {
     private void audit(Connection c, String action, String resource, UUID correlation) throws SQLException {
         execute(c, "insert into audit_event(tenant,actor,action,resource,correlation_id) values (?,?,?,?,?)",
                 user.actor(), action, resource, correlation);
+    }
+
+    record Job(UUID id, String status, UUID correlationId) {}
+
+    Optional<Job> importJob(UUID id) throws Exception {
+        if (user.role() != ADMIN && user.role() != AUDITOR) throw new SecurityException("FORBIDDEN");
+        return transaction(c -> {
+            try (var query = prepare(c, "select status from import_job where tenant=? and id=?", id);
+                 var rows = query.executeQuery()) {
+                if (!rows.next()) return Optional.empty();
+                String status = rows.getString(1);
+                audit(c, "JOB_READ", id.toString(), id);
+                return Optional.of(new Job(id, status, id));
+            }
+        });
     }
 
     UUID importBatch(Path dir) throws Exception {

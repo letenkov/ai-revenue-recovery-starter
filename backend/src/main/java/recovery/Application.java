@@ -7,8 +7,25 @@ import java.nio.file.Path;
 
 @SpringBootApplication
 public class Application {
+    static void requireRuntime(DataSource db) throws java.sql.SQLException {
+        try (var connection = db.getConnection(); var query = connection.createStatement();
+             var rows = query.executeQuery("""
+                     select pg_has_role('rr_runtime','USAGE')
+                        and not pg_has_role('rr_migrator','MEMBER')
+                        and not has_table_privilege('public.audit_event','TRUNCATE')
+                     """)) {
+            if (!rows.next() || !rows.getBoolean(1)) throw new SecurityException("RUNTIME_ROLE_REQUIRED");
+        }
+    }
+
     public static void main(String[] args) {
         try {
+            if (args.length == 1 && args[0].equals("serve-local")) {
+                SpringApplication.run(Application.class, "--spring.main.web-application-type=servlet",
+                        "--server.address=127.0.0.1", "--server.ssl.enabled=true",
+                        "--spring.flyway.enabled=false");
+                return;
+            }
             if (args.length == 1 && args[0].equals("migrate")) {
                 // A separate process receives the schema owner's credentials.
                 try (var context = SpringApplication.run(Application.class, "--spring.flyway.enabled=true")) {
@@ -31,14 +48,7 @@ public class Application {
             }
             try (var context = SpringApplication.run(Application.class, "--spring.flyway.enabled=false")) {
                 var db = context.getBean(DataSource.class);
-                try (var connection = db.getConnection(); var query = connection.createStatement();
-                     var rows = query.executeQuery("""
-                             select pg_has_role('rr_runtime','USAGE')
-                                and not pg_has_role('rr_migrator','MEMBER')
-                                and not has_table_privilege('public.audit_event','TRUNCATE')
-                             """)) {
-                    if (!rows.next() || !rows.getBoolean(1)) throw new SecurityException("RUNTIME_ROLE_REQUIRED");
-                }
+                requireRuntime(db);
                 var service = new RecoveryService(db, identity);
                 if (args.length == 2 && args[0].equals("import")) {
                     System.out.println(service.importBatch(Path.of(args[1])));
