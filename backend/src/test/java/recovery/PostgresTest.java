@@ -27,14 +27,22 @@ class PostgresTest {
     final String tenant = "synthetic-" + UUID.randomUUID();
 
     private String scalar(DataSource db, String sql) throws SQLException {
+        return scalar(db, sql, tenant);
+    }
+
+    private String scalar(DataSource db, String sql, String scope) throws SQLException {
         try (var connection = db.getConnection()) {
-            return scalar(connection, sql);
+            return scalar(connection, sql, scope);
         }
     }
 
     private String scalar(Connection connection, String sql) throws SQLException {
+        return scalar(connection, sql, tenant);
+    }
+
+    private String scalar(Connection connection, String sql, String scope) throws SQLException {
         try (var query = connection.prepareStatement(sql)) {
-            query.setString(1, tenant);
+            query.setString(1, scope);
             try (var rows = query.executeQuery()) {
                 assertTrue(rows.next());
                 return rows.getString(1);
@@ -43,11 +51,110 @@ class PostgresTest {
     }
 
     private void writeBatch(Snapshot batch, String id) throws Exception {
+        writeBatch(batch, id, tenant);
+    }
+
+    private void writeBatch(Snapshot batch, String id, String scope) throws Exception {
         ObjectNode manifest = (ObjectNode) JSON.readTree(batch.files().get(MANIFEST));
-        manifest.put("tenant", tenant).put("snapshot_id", id);
+        manifest.put("tenant", scope).put("snapshot_id", id);
         Files.createDirectories(dir.resolve("contracts"));
         for (var entry : batch.files().entrySet()) Files.write(dir.resolve(entry.getKey()), entry.getValue());
         Files.write(dir.resolve(MANIFEST), JSON.writeValueAsBytes(manifest));
+    }
+
+    @Test void foreignSnapshotIsUnavailableForReadsAndWrites() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            String other = "other-" + tenant;
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "private");
+            new RecoveryService(db, new Identity(tenant, "owner", ADMIN)).importBatch(dir);
+            var admin = new RecoveryService(db, new Identity(other, "admin", ADMIN));
+            var controller = new RecoveryService(db, new Identity(other, "controller", CONTROLLER));
+            var analyst = new RecoveryService(db, new Identity(other, "analyst", ANALYST));
+            String quote = decode(batch.files().get("contracts/C-A.md"));
+
+            assertEquals("MANIFEST", assertThrows(Csv.Invalid.class, () -> admin.importBatch(dir)).code);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class,
+                    () -> controller.inspect("private", "C-A", "C-A-V1")).code);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class,
+                    () -> controller.approve("private", "C-A", "C-A-V1", quote, "test")).code);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class, () -> analyst.reconcile("private")).code);
+
+            assertEquals("1", scalar(db, "select count(*) from snapshot where tenant=?"));
+            assertEquals("0", scalar(db, "select count(*) from snapshot where tenant=?", other));
+            for (String scope : java.util.List.of(tenant, other)) {
+                assertEquals("0", scalar(db, "select count(*) from term_approval where tenant=?", scope));
+                assertEquals("0", scalar(db, "select count(*) from calculation where tenant=?", scope));
+            }
+            String events = "select string_agg(action, ',' order by id) from audit_event where tenant=?";
+            assertEquals("IMPORT", scalar(db, events));
+            assertEquals("IMPORT_FAILED", scalar(db, events, other));
+            assertEquals("1", scalar(db, """
+                    select count(*) from import_job where tenant=? and status='FAILED' and error_code='MANIFEST'
+                    """, other));
+        }
+    }
+
+    @Test void identicalBusinessKeysKeepTenantDataSeparate() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            String other = "other-" + tenant;
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            String document = "contracts/C-A.md";
+            String original = decode(batch.files().get(document));
+            String alternate = "Синтетический экземпляр B\n" + original;
+            writeBatch(batch, "shared");
+            new RecoveryService(db, new Identity(tenant, "admin", ADMIN)).importBatch(dir);
+            CoreTest.change(batch.files(), document, alternate);
+            CoreTest.change(batch.files(), "invoices.csv", decode(batch.files().get("invoices.csv"))
+                    .replace("I-A,C-A,2026-11,150000.00", "I-A,C-A,2026-11,200000.00"));
+            writeBatch(batch, "shared", other);
+            new RecoveryService(db, new Identity(other, "admin", ADMIN)).importBatch(dir);
+
+            var controllerA = new RecoveryService(db, new Identity(tenant, "controller", CONTROLLER));
+            var controllerB = new RecoveryService(db, new Identity(other, "controller", CONTROLLER));
+            var analystA = new RecoveryService(db, new Identity(tenant, "analyst", ANALYST));
+            var analystB = new RecoveryService(db, new Identity(other, "analyst", ANALYST));
+            assertEquals(original, controllerA.inspect("shared", "C-A", "C-A-V1").text());
+            assertEquals(alternate, controllerB.inspect("shared", "C-A", "C-A-V1").text());
+            assertEquals("INVALID_SPAN", assertThrows(Csv.Invalid.class,
+                    () -> controllerA.approve("shared", "C-A", "C-A-V1", alternate, "test")).code);
+            controllerA.approve("shared", "C-A", "C-A-V1", original, "test");
+            assertEquals("117500.00", analystA.reconcile("shared").get("C-A").gap().toPlainString());
+            String current = "select current_revision from finding where tenant=? and contract_id='C-A'";
+            String revisionA = scalar(db, current);
+            assertEquals("TERM_NOT_APPROVED", analystB.reconcile("shared").get("C-A").reason());
+            assertEquals("0", scalar(db, "select count(*) from finding where tenant=?", other));
+            controllerB.approve("shared", "C-A", "C-A-V1", alternate, "test");
+            assertEquals("67500.00", analystB.reconcile("shared").get("C-A").gap().toPlainString());
+            String revisionB = scalar(db, current, other);
+            assertNotEquals(revisionA, revisionB);
+            assertEquals(revisionA, scalar(db, current));
+            String evidence = """
+                    select evidence->'terms'->'C-A-V1'->>'quote' from calculation
+                    where tenant=? and contract_id='C-A' and outcome='CANDIDATE'
+                    """;
+            assertEquals(original, scalar(db, evidence));
+            assertEquals(alternate, scalar(db, evidence, other));
+
+            // Same contract, month and rule. Only the tenant component of the foreign key differs.
+            try (var c = db.getConnection(); var update = c.prepareStatement(
+                    "update finding set current_revision=? where tenant=? and contract_id='C-A'")) {
+                c.setAutoCommit(false);
+                try {
+                    update.setObject(1, UUID.fromString(revisionB));
+                    update.setString(2, tenant);
+                    assertEquals("23503", assertThrows(SQLException.class, update::executeUpdate).getSQLState());
+                } finally {
+                    c.rollback();
+                }
+            }
+            assertEquals(revisionA, scalar(db, current));
+            assertEquals(revisionB, scalar(db, current, other));
+        }
     }
 
     @Test void rollbackPartialImportAndRetry() throws Exception {
