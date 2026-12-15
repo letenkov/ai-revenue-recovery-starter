@@ -141,6 +141,10 @@ final class RecoveryService {
             execute(c, "insert into source_file values (?,?,?,?,?)",
                     batch.id(), entry.getKey(), sha(entry.getValue()), entry.getValue());
         }
+        for (var entry : batch.documents().entrySet()) {
+            var segments = c.createArrayOf("text", entry.getValue().segments().toArray());
+            execute(c, "insert into document_text values (?,?,?,?)", batch.id(), entry.getKey(), segments);
+        }
         audit(c, "IMPORT", batch.id(), job);
         return job;
     }
@@ -161,7 +165,15 @@ final class RecoveryService {
                 files.put(rows.getString(1), content);
             }
         }
-        Snapshot batch = Snapshot.parse(files, user.tenant());
+        var stored = new HashMap<String,ContractText>();
+        try (var s = prepare(c, "select document,segments from document_text where tenant=? and snapshot_id=?", id);
+             var rows = s.executeQuery()) {
+            while (rows.next()) {
+                var parts = (String[]) rows.getArray(2).getArray();
+                stored.put(rows.getString(1), new ContractText(Arrays.asList(parts)));
+            }
+        }
+        Snapshot batch = Snapshot.parse(files, user.tenant(), stored);
         require(batch.id().equals(id) && batch.hash().equals(digest), "SNAPSHOT_HASH");
         return batch;
     }
@@ -172,17 +184,58 @@ final class RecoveryService {
         transaction(c -> {
             Snapshot batch = loadBatch(c, snapshot);
             Span span = Evidence.verify(batch, contract, version, quote, user.actor());
-            int inserted = execute(c, """
-                    insert into term_approval(tenant,snapshot_id,contract_id,version_id,document,start_offset,quote,actor,reason)
-                    values (?,?,?,?,?,?,?,?,?) on conflict do nothing
-                    """, snapshot, contract, version, span.file(), span.offset(), quote, user.actor(), reason);
-            require(inserted == 1, "ALREADY_APPROVED");
-            audit(c, "TERM_APPROVED", snapshot, UUID.randomUUID());
+            saveApproval(c, snapshot, contract, version, span, reason, UUID.randomUUID());
             return null;
         });
     }
 
-    record Document(String hash, String text, String version, String from, String until, String base, long included, String price) {}
+    private void saveApproval(Connection c, String snapshot, String contract, String version,
+                              Span span, String reason, UUID correlation) throws SQLException {
+        int inserted = execute(c, """
+                insert into term_approval(tenant,snapshot_id,contract_id,version_id,document,start_offset,quote,actor,reason)
+                values (?,?,?,?,?,?,?,?,?) on conflict do nothing
+                """, snapshot, contract, version, span.file(), span.offset(), span.quote(), user.actor(), reason);
+        require(inserted == 1, "ALREADY_APPROVED");
+        audit(c, "TERM_APPROVED", snapshot, correlation);
+    }
+
+    record Draft(UUID termId, int expectedVersion, Span source) {}
+
+    Draft draft(String snapshot, String contract, String version, String quote) throws Exception {
+        user.require(CONTROLLER);
+        return transaction(c -> {
+            var batch = loadBatch(c, snapshot);
+            var span = Evidence.verify(batch, contract, version, quote, user.actor());
+            UUID id = UUID.randomUUID();
+            execute(c, """
+                    insert into term_draft(tenant,id,snapshot_id,contract_id,version_id,document,start_offset,quote,actor)
+                    values (?,?,?,?,?,?,?,?,?)
+                    """, id, snapshot, contract, version, span.file(), span.offset(), quote, user.actor());
+            audit(c, "TERM_DRAFT", snapshot, id);
+            return new Draft(id, 0, span);
+        });
+    }
+
+    void approveDraft(UUID id, long expectedVersion, String reason) throws Exception {
+        user.require(CONTROLLER);
+        require(!reason.isBlank() && !reason.contains("\0"), "APPROVAL_REQUIRED");
+        transaction(c -> {
+            try (var s = prepare(c, """
+                    select snapshot_id,contract_id,version_id,document,start_offset,quote
+                    from term_draft where tenant=? and id=? and actor=?
+                    """, id, user.actor()); var rows = s.executeQuery()) {
+                require(rows.next(), "NOT_FOUND");
+                require(expectedVersion == 0, "STALE_VERSION");
+                String snapshot = rows.getString(1), contract = rows.getString(2), version = rows.getString(3);
+                var span = Evidence.verify(loadBatch(c, snapshot), contract, version, rows.getString(6), user.actor());
+                require(span.file().equals(rows.getString(4)) && span.offset() == rows.getInt(5), "SPAN_MISMATCH");
+                saveApproval(c, snapshot, contract, version, span, reason, id);
+            }
+            return null;
+        });
+    }
+
+    record Document(String hash, String text, List<String> segments, String version, String from, String until, String base, long included, String price) {}
 
     Document inspect(String snapshot, String contract, String version) throws Exception {
         user.require(CONTROLLER);
@@ -194,7 +247,9 @@ final class RecoveryService {
                     .orElseThrow(() -> new Csv.Invalid("NOT_FOUND", 0));
             byte[] data = batch.files().get(term.document());
             audit(c, "INSPECT", snapshot, UUID.randomUUID());
-            return new Document(sha(data), decode(data), term.version(), term.from().toString(),
+            var source = batch.documents().get(term.document());
+            return new Document(sha(data), batch.text(term.document()), source == null ? List.of() : source.segments(),
+                    term.version(), term.from().toString(),
                     term.until().toString(), term.base().toPlainString(), term.included(), term.price().toPlainString());
         });
     }
@@ -219,9 +274,12 @@ final class RecoveryService {
                 from term_approval where tenant=? and snapshot_id=?
                 """, snapshot); var rows = s.executeQuery()) {
             while (rows.next()) {
+                String file = rows.getString(3);
+                var source = batch.documents().get(file);
+                String locator = source == null ? null : source.locator(file, rows.getInt(4), rows.getString(5).length());
                 approvals.computeIfAbsent(rows.getString(1), k -> new TreeMap<>())
-                        .put(rows.getString(2), new Span(rows.getString(3), rows.getInt(4),
-                                rows.getString(5), rows.getString(6)));
+                        .put(rows.getString(2), new Span(file, rows.getInt(4),
+                                rows.getString(5), rows.getString(6), locator));
             }
         }
         var hashes = new TreeMap<String,String>();

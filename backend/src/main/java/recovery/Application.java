@@ -54,6 +54,8 @@ public class Application {
                     System.out.println(service.importBatch(Path.of(args[1])));
                 } else if (args.length == 4 && args[0].equals("inspect")) {
                     System.out.println(Snapshot.JSON.writeValueAsString(service.inspect(args[1], args[2], args[3])));
+                } else if (args.length == 5 && args[0].equals("draft")) {
+                    System.out.println(Snapshot.JSON.writeValueAsString(service.draft(args[1], args[2], args[3], args[4])));
                 } else if (args.length == 6 && args[0].equals("approve")) {
                     service.approve(args[1], args[2], args[3], args[4], args[5]);
                     System.out.println("APPROVED");

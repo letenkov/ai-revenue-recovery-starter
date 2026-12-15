@@ -14,7 +14,7 @@ import java.util.*;
 import static recovery.ReconciliationEngine.*;
 
 record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> files,
-                Map<String,Account> accounts) {
+                Map<String,Account> accounts, Map<String,ContractText> documents) {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -65,7 +65,7 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
     }
 
     static void checkName(String name) {
-        require(HEADERS.containsKey(name) || name.matches("contracts/[^/\\\\]+\\.md")
+        require(HEADERS.containsKey(name) || name.matches("contracts/[^/\\\\]+\\.(md|pdf|docx)")
                     || name.equals("expected.csv") || name.equals("evals.jsonl"), "FILE_NAME");
     }
 
@@ -100,6 +100,14 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
     }
 
     static Snapshot parse(Map<String,byte[]> files, String tenant) {
+        return parse(files, tenant, null);
+    }
+
+    String text(String name) {
+        return name.endsWith(".md") ? decode(files.get(name)) : documents.get(name).text();
+    }
+
+    static Snapshot parse(Map<String,byte[]> files, String tenant, Map<String,ContractText> stored) {
         byte[] manifest = files.get(MANIFEST);
         require(manifest != null, "MANIFEST");
         JsonNode m = metadata(manifest, tenant);
@@ -121,7 +129,19 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
         } catch (DateTimeException | Csv.Invalid e) {
             throw new Csv.Invalid("MANIFEST_AS_OF", 0);
         }
-        var snapshot = new Snapshot(m.get("snapshot_id").asText(), period, sha(manifest), files, new TreeMap<>());
+        var documents = new TreeMap<String,ContractText>();
+        long total = 0;
+        for (String name : files.keySet()) {
+            if (name.equals(MANIFEST)) continue;
+            checkName(name);
+            if (!name.endsWith(".pdf") && !name.endsWith(".docx")) continue;
+            var text = stored == null ? ContractText.extract(name, files.get(name)) : stored.get(name);
+            require(text != null, "MISSING_DOCUMENT_TEXT");
+            total += text.text().length();
+            require(total <= 10_000_000, "DOCUMENT_SIZE");
+            documents.put(name, text);
+        }
+        var snapshot = new Snapshot(m.get("snapshot_id").asText(), period, sha(manifest), files, new TreeMap<>(), Map.copyOf(documents));
         var invoices = new HashMap<String,Account>();
         for (String file : List.of("contracts.csv","coverage.csv","service_events.csv","invoices.csv","payments.csv")) {
             if (file.equals("payments.csv") && !files.containsKey(file)) continue;
@@ -170,7 +190,7 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
             require(Set.of("APPROVED","PENDING").contains(f.get(8)), "APPROVAL");
             String doc = f.get(9);
             require(doc.startsWith("contracts/") && files.containsKey(doc)
-                    && !decode(files.get(doc)).isBlank(), "DOCUMENT");
+                    && (documents.containsKey(doc) || !decode(files.get(doc)).isBlank()), "DOCUMENT");
             a.terms.add(new Term(second, from, until, money(f.get(4)), qty(f.get(5)), money(f.get(6)), doc));
         } else if (file.equals("payments.csv")) {
             a = invoices.get(second);

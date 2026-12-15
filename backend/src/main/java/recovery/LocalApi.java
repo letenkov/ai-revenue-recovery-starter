@@ -31,13 +31,15 @@ import java.util.*;
 @DependsOnDatabaseInitialization
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 class LocalApi {
+    private static final String APPROVAL = "/api/v1/contract-terms/{termId}/approval";
     private final DataSource db;
 
     LocalApi(DataSource db) throws SQLException {
         Application.requireRuntime(db);
-        // Fail before accepting HTTP traffic when the local database still needs V3.
+        // Fail before accepting HTTP traffic when the local database still needs V4.
         try (var c = db.getConnection(); var query = c.createStatement()) {
             query.execute("select id from api_job where false");
+            query.execute("select id from term_draft where false");
         }
         this.db = db;
     }
@@ -86,11 +88,12 @@ class LocalApi {
                 reject(res, 401, new Problem("UNAUTHORIZED", "Authentication required"));
         return http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(c -> c.disable())
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs"))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", APPROVAL))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
+                        .requestMatchers(HttpMethod.POST, APPROVAL).hasRole("CONTROLLER")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized)
                         .accessDeniedHandler((req, res, ex) ->
@@ -127,6 +130,33 @@ class LocalApi {
                 Snapshot.JSON.writeValueAsBytes(run)));
     }
 
+    @PostMapping(value = APPROVAL, consumes = MediaType.APPLICATION_JSON_VALUE)
+    Map<String,String> approve(@PathVariable String termId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        UUID id;
+        try {
+            id = UUID.fromString(termId);
+        } catch (IllegalArgumentException ex) {
+            throw new Csv.Invalid("NOT_FOUND", 0);
+        }
+        Snapshot.require(id.toString().equals(termId), "NOT_FOUND");
+        var bytes = request.getInputStream().readNBytes(16_385);
+        Snapshot.require(bytes.length <= 16_384, "APPROVAL_SIZE");
+        com.fasterxml.jackson.databind.JsonNode body;
+        try {
+            body = Snapshot.JSON.readTree(Snapshot.decode(bytes));
+        } catch (IOException ex) {
+            throw new Csv.Invalid("APPROVAL_REQUEST", 0);
+        }
+        Snapshot.require(body != null, "APPROVAL_REQUEST");
+        var version = body.path("expectedVersion");
+        Snapshot.require(body.isObject() && body.size() == 2 && body.path("reason").isTextual()
+                && version.isIntegralNumber() && version.canConvertToLong() && version.asLong() >= 0, "APPROVAL_REQUEST");
+        var service = new RecoveryService(db, principal.getAttribute("identity"));
+        service.approveDraft(id, version.asLong(), body.get("reason").textValue());
+        return Map.of("termId", termId, "status", "APPROVED");
+    }
+
     @ExceptionHandler(SecurityException.class)
     ResponseEntity<Problem> forbidden() {
         return ResponseEntity.status(403).body(new Problem("FORBIDDEN", "Access denied"));
@@ -137,7 +167,8 @@ class LocalApi {
         String code = error instanceof Csv.Invalid invalid ? invalid.code : "SNAPSHOT";
         return switch (code) {
             case "IDEMPOTENCY_CONFLICT" -> ResponseEntity.status(409).body(new Problem("CONFLICT", "Key already used"));
-            case "NOT_FOUND" -> ResponseEntity.status(404).body(new Problem(code, "Snapshot not found"));
+            case "STALE_VERSION", "ALREADY_APPROVED" -> ResponseEntity.status(409).body(new Problem("CONFLICT", code));
+            case "NOT_FOUND" -> ResponseEntity.status(404).body(new Problem(code, "Resource not found"));
             default -> ResponseEntity.status(422).body(new Problem("VALIDATION_ERROR", code));
         };
     }

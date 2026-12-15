@@ -8,7 +8,13 @@ import static recovery.Snapshot.*;
 
 record Evidence(String snapshot, String manifestHash, List<Ref> rows, Map<String,Span> terms,
                 Map<String,String> hashes) {
-    record Span(String file, int offset, String quote, String actor) {}
+    record Span(String file, int offset, String quote, String actor,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                String locator) {
+        Span(String file, int offset, String quote, String actor) {
+            this(file, offset, quote, actor, null);
+        }
+    }
 
     static Span verify(Snapshot batch, String contract, String version, String quote, String actor) {
         require(!quote.isBlank(), "APPROVAL_REQUIRED");
@@ -16,10 +22,12 @@ record Evidence(String snapshot, String manifestHash, List<Ref> rows, Map<String
         require(a != null, "NOT_FOUND");
         Term term = a.terms.stream().filter(t -> t.version().equals(version)).findFirst()
                 .orElseThrow(() -> new Csv.Invalid("NOT_FOUND", 0));
-        String document = decode(batch.files().get(term.document()));
+        String document = batch.text(term.document());
         int start = document.indexOf(quote);
         require(start >= 0 && start == document.lastIndexOf(quote), "INVALID_SPAN");
-        return new Span(term.document(), start, quote, actor);
+        var source = batch.documents().get(term.document());
+        return new Span(term.document(), start, quote, actor,
+                source == null ? null : source.locator(term.document(), start, quote.length()));
     }
 
     static Evidence collect(Snapshot batch, String contract, Map<String,Span> spans, Map<String,String> digests) {

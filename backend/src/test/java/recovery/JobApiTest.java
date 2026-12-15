@@ -79,14 +79,19 @@ class JobApiTest {
 
     private JsonNode post(String path, String token, String key, byte[] body, int expected) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(10))
-                .header("Content-Type", path.equals("runs") ? "application/json" :
-                        "multipart/form-data; boundary=rr-boundary")
+                .header("Content-Type", path.equals("imports") ? "multipart/form-data; boundary=rr-boundary" :
+                        "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body));
         if (token != null) request.header("Authorization", "Bearer " + token);
         if (key != null) request.header("Idempotency-Key", key);
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response.body());
         var data = JSON.readTree(response.body());
+        if (expected == 200) {
+            assertEquals(2, data.size());
+            assertEquals("APPROVED", data.path("status").asText());
+            return data;
+        }
         assertEquals(3, data.size());
         UUID.fromString(data.get("correlationId").asText());
         if (expected == 202) assertEquals(data.get("id"), data.get("correlationId"));
@@ -157,6 +162,72 @@ class JobApiTest {
         }
     }
 
+    private void exerciseDocuments(DataSource db, Map<String,byte[]> files, String admin,
+                                   String reviewer, String foreign) throws Exception {
+        var manifest = (ObjectNode) JSON.readTree(files.get(MANIFEST));
+        String csv = decode(files.get("contracts.csv"));
+        for (String id : List.of("C-A", "C-B", "C-C")) {
+            String prefix = "contracts/" + id;
+            String name = prefix + (id.equals("C-B") ? ".docx" : ".pdf");
+            csv = csv.replace(prefix + ".md", name);
+            files.remove(prefix + ".md");
+            files.put(name, switch (id) {
+                case "C-A" -> ContractTextTest.pdf("Contract", ContractTextTest.PRICE);
+                case "C-B" -> ContractTextTest.docx(ContractTextTest.BODY);
+                default -> ContractTextTest.pdf("");
+            });
+        }
+        files.put("contracts.csv", csv.getBytes(StandardCharsets.UTF_8));
+        var hashes = manifest.put("snapshot_id", "documents").putObject("files");
+        files.remove(MANIFEST);
+        files.forEach((name, content) -> hashes.put(name, sha(content)));
+        files.put(MANIFEST, JSON.writeValueAsBytes(manifest));
+        var job = post("imports", admin, "documents", multipart(files), 202);
+        awaitJob(job.get("id").asText(), admin, "SUCCEEDED");
+
+        var controller = new RecoveryService(db, new Identity(tenant, "local-CONTROLLER", Identity.Role.CONTROLLER));
+        var analyst = new RecoveryService(db, new Identity(tenant, "analyst", Identity.Role.ANALYST));
+        var before = analyst.reconcile("documents");
+        assertEquals("TERM_NOT_APPROVED", before.get("C-A").reason());
+        assertEquals("VERSION_NOT_FULL_PERIOD", before.get("C-H").reason());
+        assertEquals("BLOCKED", before.get("C-C").outcome().name());
+        assertThrows(Csv.Invalid.class, () -> controller.draft("documents", "C-C", "C-C-V1", "text"));
+        assertThrows(Csv.Invalid.class, () -> controller.draft("documents", "C-A", "C-A-V2", ContractTextTest.PRICE));
+        assertThrows(Csv.Invalid.class, () -> controller.draft("documents", "C-A", "C-A-V1", "RUB"));
+        assertThrows(SecurityException.class, () -> analyst.draft("documents", "C-A", "C-A-V1", "Contract"));
+        var word = controller.inspect("documents", "C-B", "C-B-V1");
+        assertEquals(sha(files.get("contracts/C-B.docx")), word.hash());
+        assertEquals("Условия", word.segments().getFirst());
+        assertThrows(Csv.Invalid.class, () -> controller.draft("documents", "C-B", "C-B-V1", word.text()));
+        var wordDraft = controller.draft("documents", "C-B", "C-B-V1", "150000.00 RUB");
+        assertEquals("paragraph:2", wordDraft.source().locator());
+        controller.approveDraft(wordDraft.termId(), 0, "Synthetic Word review");
+
+        var draft = controller.draft("documents", "C-A", "C-A-V1", ContractTextTest.PRICE);
+        assertEquals("page:2", draft.source().locator());
+        String path = "contract-terms/" + draft.termId() + "/approval";
+        var body = JSON.writeValueAsBytes(Map.of("expectedVersion", 0, "reason", "Synthetic review"));
+        post(path, null, null, body, 401);
+        post(path, admin, null, body, 403);
+        post(path, foreign, null, body, 404);
+        post(path, reviewer, null, JSON.writeValueAsBytes(Map.of("expectedVersion", 1, "reason", "stale")), 409);
+        post(path, reviewer, null, JSON.writeValueAsBytes(Map.of("expectedVersion", 0, "reason", " ")), 422);
+        post(path, reviewer, null, JSON.writeValueAsBytes(Map.of("expectedVersion", 0, "reason", "x", "quote", "y")), 422);
+        assertEquals(draft.termId().toString(), post(path, reviewer, null, body, 200).get("termId").asText());
+        post(path, reviewer, null, body, 409);
+        assertEquals("117500.00", analyst.reconcile("documents").get("C-A").gap().toPlainString());
+        try (var c = db.getConnection(); var query = c.prepareStatement("""
+                select evidence->'terms'->'C-A-V1'->>'locator' from calculation
+                where tenant=? and snapshot_id='documents' and contract_id='C-A' and outcome='CANDIDATE'
+                """)) {
+            query.setString(1, tenant);
+            try (var rows = query.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals("page:2", rows.getString(1));
+            }
+        }
+    }
+
     @Test
     @EnabledIfEnvironmentVariable(named = "RR_TEST_DB_URL", matches = "jdbc:postgresql:.+")
     void httpsJobIsScopedToAuthenticatedTenant() throws Exception {
@@ -176,8 +247,10 @@ class JobApiTest {
 
         String admin = UUID.randomUUID().toString(), auditor = UUID.randomUUID().toString();
         String analyst = UUID.randomUUID().toString(), other = UUID.randomUUID().toString();
+        String reviewer = UUID.randomUUID().toString(), foreign = UUID.randomUUID().toString();
         String accounts = "[" + String.join(",", account(admin, tenant, "ADMIN"),
                 account(auditor, tenant, "AUDITOR"), account(analyst, tenant, "ANALYST"),
+                account(reviewer, tenant, "CONTROLLER"), account(foreign, "other-" + tenant, "CONTROLLER"),
                 account(other, "other-" + tenant, "ADMIN")) + "]";
         try (var context = SpringApplication.run(Application.class,
                 "--spring.main.web-application-type=servlet", "--server.address=127.0.0.1", "--server.port=0",
@@ -212,6 +285,7 @@ class JobApiTest {
             }
             get(path, null, 401);
             exerciseQueue(db, files, admin, analyst, auditor, other);
+            exerciseDocuments(db, files, admin, reviewer, foreign);
             try (var c = db.getConnection(); var query = c.prepareStatement("""
                     select distinct actor from audit_event where tenant=?
                     and correlation_id=? and action='JOB_READ' order by actor
