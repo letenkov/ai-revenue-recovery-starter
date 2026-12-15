@@ -24,7 +24,7 @@ docker run --rm -i --network "${project}_default" \
   sh -es <<'JAVA'
 cp -R /source/src /source/.mvn /source/mvnw /source/pom.xml .
 SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw -B -ntp -V clean verify
-for suite in CoreTest PostgresTest JobApiTest; do
+for suite in CoreTest PostgresTest JobApiTest ContractTextTest; do
   grep -E '^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0,' "target/surefire-reports/recovery.$suite.txt"
 done
 jar=target/revenue-recovery-0.1.0.jar
@@ -49,7 +49,7 @@ for db in recovery_test revenue_recovery; do
   compose exec -T postgres psql -X -U app -d "$db" < scripts/check_audit_permissions.sql
   versions=$(compose exec -T postgres psql -XAt -U rr_migrator -d "$db" -c \
     "select string_agg(version, ',' order by installed_rank) from flyway_schema_history where success")
-  test "$versions" = "1,2,3"
+  test "$versions" = "1,2,3,4"
 done
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U app -d revenue_recovery <<'SQL'
 do $$
