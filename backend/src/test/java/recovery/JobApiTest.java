@@ -52,10 +52,11 @@ class JobApiTest {
         assertTrue(response.headers().firstValue("set-cookie").isEmpty());
         if (status == 401) assertEquals("Bearer", response.headers().firstValue("www-authenticate").orElseThrow());
         var data = JSON.readTree(response.body());
+        if (status == 200 && !path.startsWith("jobs/")) return data;
         assertEquals(3, data.size());
         UUID.fromString(data.get("correlationId").asText());
         if (status != 200) {
-            assertEquals(Map.of(401, "UNAUTHORIZED", 403, "FORBIDDEN", 404, "NOT_FOUND").get(status),
+            assertEquals(Map.of(401, "UNAUTHORIZED", 403, "FORBIDDEN", 404, "NOT_FOUND", 422, "VALIDATION_ERROR").get(status),
                     data.get("code").asText());
             assertTrue(data.get("message").isTextual());
         }
@@ -162,8 +163,82 @@ class JobApiTest {
         }
     }
 
+    private static final String NOVEMBER = "findings?period=2026-11";
+
+    private JsonNode exerciseFindings(String analyst, String reviewer, String auditor,
+                                      String admin, String foreign, Map<String,byte[]> files) throws Exception {
+        String auth = "Bearer " + analyst;
+        get(NOVEMBER, null, 401);
+        get(NOVEMBER, "Bearer " + admin, 403);
+        for (String invalid : List.of("findings", "findings?period=2026-13", NOVEMBER + "&period=2026-11",
+                NOVEMBER + "&tenant=other")) get(invalid, auth, 422);
+        assertTrue(get("findings?period=2026-12", auth, 200).get("items").isEmpty());
+        assertTrue(get(NOVEMBER, "Bearer " + foreign, 200).get("items").isEmpty());
+        var list = get(NOVEMBER, auth, 200);
+        assertEquals(2, list.size());
+        assertFalse(list.get("truncated").booleanValue());
+        assertEquals(1, list.get("items").size());
+        var item = list.get("items").get(0);
+        assertEquals(9, item.size());
+        assertEquals("C-A", item.get("contractId").asText());
+        assertEquals("2026-11", item.get("period").asText());
+        assertEquals("CANDIDATE", item.get("status").asText());
+        assertEquals("RUB", item.get("currency").asText());
+        assertTrue(item.get("potential").isTextual());
+        assertEquals("117500.00", item.get("potential").asText());
+        assertEquals(0, item.get("rowVersion").longValue());
+        String card = "findings/" + item.get("id").asText();
+        assertEquals(item, get(card, "Bearer " + reviewer, 200));
+        get(card, "Bearer " + foreign, 404);
+        get(card, "Bearer " + admin, 403);
+        get("findings/invalid", auth, 404);
+        get(card + "?revisionId=unknown", auth, 422);
+        get("evidence/invalid", auth, 404);
+        get("evidence/" + item.get("revisionId").asText() + ".999", auth, 404);
+        var sources = new HashSet<String>();
+        for (var id : item.get("evidenceIds")) {
+            String path = "evidence/" + id.asText();
+            get(path, "Bearer " + foreign, 404);
+            get(path, "Bearer " + admin, 403);
+            var proof = get(path, "Bearer " + auditor, 200);
+            assertEquals(5, proof.size());
+            assertEquals(id, proof.get("id"));
+            String file = proof.get("sourceId").asText();
+            sources.add(file);
+            assertEquals(sha(files.get(file)), proof.get("sourceHash").asText());
+            if (file.equals("service_events.csv")) {
+                assertEquals("row:2", proof.get("locator").asText());
+                assertEquals("S-A,C-A,2026-11,147,ACCEPTED", proof.get("excerpt").asText());
+            }
+            if (file.endsWith(".md")) {
+                assertEquals("offset:0", proof.get("locator").asText());
+                assertEquals(decode(files.get(file)), proof.get("excerpt").asText());
+            }
+        }
+        assertTrue(sources.containsAll(List.of("contracts/C-A.md", "service_events.csv", "contracts.csv",
+                "coverage.csv", "invoices.csv")));
+        return item;
+    }
+
+    private void checkRevision(JsonNode old, String analyst) throws Exception {
+        String auth = "Bearer " + analyst;
+        var current = get("findings/" + old.get("id").asText(), auth, 200);
+        assertEquals(old.get("id"), current.get("id"));
+        assertNotEquals(old.get("revisionId"), current.get("revisionId"));
+        assertEquals(2, current.get("rowVersion").longValue());
+        var ids = current.get("evidenceIds");
+        var proof = get("evidence/" + ids.get(ids.size() - 1).asText(), auth, 200);
+        assertEquals("contracts/C-A.pdf", proof.get("sourceId").asText());
+        assertEquals(ContractTextTest.PRICE, proof.get("excerpt").asText());
+        assertTrue(proof.get("locator").asText().startsWith("page:2:offset:"));
+        var prior = old.get("evidenceIds");
+        var original = get("evidence/" + prior.get(prior.size() - 1).asText(), auth, 200);
+        assertEquals("contracts/C-A.md", original.get("sourceId").asText());
+        assertEquals(Files.readString(CoreTest.ROOT.resolve("contracts/C-A.md")), original.get("excerpt").asText());
+    }
+
     private void exerciseDocuments(DataSource db, Map<String,byte[]> files, String admin,
-                                   String reviewer, String foreign) throws Exception {
+                                   String reviewer, String foreign, JsonNode old) throws Exception {
         var manifest = (ObjectNode) JSON.readTree(files.get(MANIFEST));
         String csv = decode(files.get("contracts.csv"));
         for (String id : List.of("C-A", "C-B", "C-C")) {
@@ -188,6 +263,8 @@ class JobApiTest {
         var controller = new RecoveryService(db, new Identity(tenant, "local-CONTROLLER", Identity.Role.CONTROLLER));
         var analyst = new RecoveryService(db, new Identity(tenant, "analyst", Identity.Role.ANALYST));
         var before = analyst.reconcile("documents");
+        assertTrue(get(NOVEMBER, "Bearer " + reviewer, 200).get("items").isEmpty());
+        get("findings/" + old.get("id").asText(), "Bearer " + reviewer, 404);
         assertEquals("TERM_NOT_APPROVED", before.get("C-A").reason());
         assertEquals("VERSION_NOT_FULL_PERIOD", before.get("C-H").reason());
         assertEquals("BLOCKED", before.get("C-C").outcome().name());
@@ -285,7 +362,9 @@ class JobApiTest {
             }
             get(path, null, 401);
             exerciseQueue(db, files, admin, analyst, auditor, other);
-            exerciseDocuments(db, files, admin, reviewer, foreign);
+            var old = exerciseFindings(analyst, reviewer, auditor, admin, foreign, files);
+            exerciseDocuments(db, files, admin, reviewer, foreign, old);
+            checkRevision(old, analyst);
             try (var c = db.getConnection(); var query = c.prepareStatement("""
                     select distinct actor from audit_event where tenant=?
                     and correlation_id=? and action='JOB_READ' order by actor
