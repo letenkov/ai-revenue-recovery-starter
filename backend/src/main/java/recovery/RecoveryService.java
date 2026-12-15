@@ -19,8 +19,8 @@ final class RecoveryService {
         this.user = user;
     }
 
-    private interface Work<T> { T run(Connection connection) throws Exception; }
-    private <T> T transaction(Work<T> work) throws Exception {
+    interface Work<T> { T run(Connection connection) throws Exception; }
+    <T> T transaction(Work<T> work) throws Exception {
         try (Connection c = db.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -35,31 +35,70 @@ final class RecoveryService {
     }
 
     // Every statement is scoped by the authenticated tenant in position 1.
-    private PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
+    PreparedStatement prepare(Connection c, String sql, Object... args) throws SQLException {
         var statement = c.prepareStatement(sql);
         statement.setString(1, user.tenant());
         for (int i = 0; i < args.length; i++) statement.setObject(i + 2, args[i]);
         return statement;
     }
 
-    private int execute(Connection c, String sql, Object... args) throws SQLException {
+    int execute(Connection c, String sql, Object... args) throws SQLException {
         try (var s = prepare(c, sql, args)) { return s.executeUpdate(); }
     }
 
-    private void audit(Connection c, String action, String resource, UUID correlation) throws SQLException {
+    void audit(Connection c, String action, String resource, UUID correlation) throws SQLException {
         execute(c, "insert into audit_event(tenant,actor,action,resource,correlation_id) values (?,?,?,?,?)",
                 user.actor(), action, resource, correlation);
     }
 
     record Job(UUID id, String status, UUID correlationId) {}
 
-    Optional<Job> importJob(UUID id) throws Exception {
-        if (user.role() != ADMIN && user.role() != AUDITOR) throw new SecurityException("FORBIDDEN");
+    Job submit(JobRequest.Kind kind, String key, byte[] payload) throws Exception {
+        user.require(kind == JobRequest.Kind.IMPORT ? ADMIN : ANALYST);
+        require(key != null && !key.isBlank() && key.length() <= 256, "IDEMPOTENCY_KEY");
+        require(payload.length > 0 && payload.length <= LIMIT, "REQUEST_SIZE");
+        String keyHash = sha(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String digest = sha(payload);
         return transaction(c -> {
-            try (var query = prepare(c, "select status from import_job where tenant=? and id=?", id);
-                 var rows = query.executeQuery()) {
+            UUID id = UUID.randomUUID();
+            int inserted = execute(c, """
+                    insert into api_job(tenant,id,kind,actor,key_hash,digest,payload)
+                    values (?,?,?,?,?,?,?) on conflict (tenant,kind,key_hash) do nothing
+                    """, id, kind.name(), user.actor(), keyHash, digest, payload);
+            if (inserted == 0) {
+                try (var s = prepare(c, """
+                        select id,status,digest from api_job where tenant=? and kind=? and key_hash=?
+                        """, kind.name(), keyHash); var rows = s.executeQuery()) {
+                    require(rows.next() && digest.equals(rows.getString("digest")), "IDEMPOTENCY_CONFLICT");
+                    UUID existing = rows.getObject("id", UUID.class);
+                    return new Job(existing, rows.getString("status"), existing);
+                }
+            }
+            if (kind == JobRequest.Kind.RUN) {
+                var run = JobRequest.run(payload);
+                try (var s = prepare(c, "select period from snapshot where tenant=? and id=?", run.snapshotId());
+                     var rows = s.executeQuery()) {
+                    require(rows.next(), "NOT_FOUND");
+                    require(run.period().equals(rows.getString(1)), "PERIOD_MISMATCH");
+                }
+            }
+            audit(c, "JOB_SUBMITTED", kind.name(), id);
+            return new Job(id, "PENDING", id);
+        });
+    }
+
+    Optional<Job> job(UUID id) throws Exception {
+        return transaction(c -> {
+            // HTTP imports and their immutable M1 import record can share an ID.
+            try (var query = prepare(c, """
+                    with scope as (select ?::text as owner, ?::uuid as job_id)
+                    select status,kind from api_job,scope where tenant=owner and id=job_id
+                    union all
+                    select status,'IMPORT' from import_job,scope where tenant=owner and id=job_id
+                    """, id); var rows = query.executeQuery()) {
                 if (!rows.next()) return Optional.empty();
-                String status = rows.getString(1);
+                if (user.role() != AUDITOR) user.require("IMPORT".equals(rows.getString("kind")) ? ADMIN : ANALYST);
+                String status = rows.getString("status");
                 audit(c, "JOB_READ", id.toString(), id);
                 return Optional.of(new Job(id, status, id));
             }
@@ -71,24 +110,7 @@ final class RecoveryService {
         UUID job = UUID.randomUUID();
         try {
             Snapshot batch = Snapshot.load(dir, user.tenant());
-            return transaction(c -> {
-                int inserted = execute(c, "insert into snapshot values (?,?,?,?,?) on conflict do nothing",
-                        batch.id(), batch.period().toString(), batch.hash(), job);
-                if (inserted == 0) {
-                    try (var s = prepare(c, "select job from snapshot where tenant=? and id=? and digest=?",
-                            batch.id(), batch.hash()); var rows = s.executeQuery()) {
-                        require(rows.next(), "SNAPSHOT_CONFLICT");
-                        return rows.getObject(1, UUID.class);
-                    }
-                }
-                execute(c, "insert into import_job(tenant,id,actor,status) values (?,?,?,'SUCCEEDED')", job, user.actor());
-                for (var entry : batch.files().entrySet()) {
-                    execute(c, "insert into source_file values (?,?,?,?,?)",
-                            batch.id(), entry.getKey(), sha(entry.getValue()), entry.getValue());
-                }
-                audit(c, "IMPORT", batch.id(), job);
-                return job;
-            });
+            return transaction(c -> persist(c, batch, job));
         } catch (Exception e) {
             Csv.Invalid issue = e instanceof Csv.Invalid invalid ? invalid : new Csv.Invalid("IMPORT_FAILED", 0);
             transaction(c -> {
@@ -101,6 +123,26 @@ final class RecoveryService {
             });
             throw issue;
         }
+    }
+
+    UUID persist(Connection c, Snapshot batch, UUID job) throws SQLException {
+        user.require(ADMIN);
+        int inserted = execute(c, "insert into snapshot values (?,?,?,?,?) on conflict do nothing",
+                batch.id(), batch.period().toString(), batch.hash(), job);
+        if (inserted == 0) {
+            try (var s = prepare(c, "select job from snapshot where tenant=? and id=? and digest=?",
+                    batch.id(), batch.hash()); var rows = s.executeQuery()) {
+                require(rows.next(), "SNAPSHOT_CONFLICT");
+                return rows.getObject(1, UUID.class);
+            }
+        }
+        execute(c, "insert into import_job(tenant,id,actor,status) values (?,?,?,'SUCCEEDED')", job, user.actor());
+        for (var entry : batch.files().entrySet()) {
+            execute(c, "insert into source_file values (?,?,?,?,?)",
+                    batch.id(), entry.getKey(), sha(entry.getValue()), entry.getValue());
+        }
+        audit(c, "IMPORT", batch.id(), job);
+        return job;
     }
 
     private Snapshot loadBatch(Connection c, String id) throws SQLException {
@@ -159,41 +201,44 @@ final class RecoveryService {
 
     Map<String,Result> reconcile(String snapshot) throws Exception {
         user.require(ANALYST);
-        return transaction(c -> {
-            Snapshot batch = loadBatch(c, snapshot);
-            // Serialize publication of overlapping snapshots for this tenant and month.
-            try (var lock = prepare(c, "select pg_advisory_xact_lock(hashtext(?),hashtext(?))",
-                    batch.period().toString())) {
-                lock.execute();
+        return transaction(c -> calculate(c, snapshot, null, UUID.randomUUID()));
+    }
+
+    Map<String,Result> calculate(Connection c, String snapshot, String period, UUID run) throws Exception {
+        user.require(ANALYST);
+        Snapshot batch = loadBatch(c, snapshot);
+        require(period == null || period.equals(batch.period().toString()), "PERIOD_MISMATCH");
+        // Serialize publication of overlapping snapshots for this tenant and month.
+        try (var lock = prepare(c, "select pg_advisory_xact_lock(hashtext(?),hashtext(?))",
+                batch.period().toString())) {
+            lock.execute();
+        }
+        var approvals = new HashMap<String,Map<String,Span>>();
+        try (var s = prepare(c, """
+                select contract_id,version_id,document,start_offset,quote,actor
+                from term_approval where tenant=? and snapshot_id=?
+                """, snapshot); var rows = s.executeQuery()) {
+            while (rows.next()) {
+                approvals.computeIfAbsent(rows.getString(1), k -> new TreeMap<>())
+                        .put(rows.getString(2), new Span(rows.getString(3), rows.getInt(4),
+                                rows.getString(5), rows.getString(6)));
             }
-            var approvals = new HashMap<String,Map<String,Span>>();
-            try (var s = prepare(c, """
-                    select contract_id,version_id,document,start_offset,quote,actor
-                    from term_approval where tenant=? and snapshot_id=?
-                    """, snapshot); var rows = s.executeQuery()) {
-                while (rows.next()) {
-                    approvals.computeIfAbsent(rows.getString(1), k -> new TreeMap<>())
-                            .put(rows.getString(2), new Span(rows.getString(3), rows.getInt(4),
-                                    rows.getString(5), rows.getString(6)));
-                }
-            }
-            var hashes = new TreeMap<String,String>();
-            batch.files().forEach((name, data) -> hashes.put(name, sha(data)));
-            var results = new TreeMap<String,Result>();
-            UUID run = UUID.randomUUID();
-            for (var entry : batch.accounts().entrySet()) {
-                String contract = entry.getKey();
-                Account account = entry.getValue();
-                Map<String,Span> spans = approvals.getOrDefault(contract, Map.of());
-                Evidence evidence = Evidence.collect(batch, contract, spans, hashes);
-                Result result = evaluate(account.input(batch.period(), evidence.terms().keySet()));
-                recordResult(c, batch, contract, result, JSON.writeValueAsString(evidence),
-                        evidence.inputHash(contract), run);
-                results.put(contract, result);
-            }
-            audit(c, "RECONCILE", snapshot, run);
-            return results;
-        });
+        }
+        var hashes = new TreeMap<String,String>();
+        batch.files().forEach((name, data) -> hashes.put(name, sha(data)));
+        var results = new TreeMap<String,Result>();
+        for (var entry : batch.accounts().entrySet()) {
+            String contract = entry.getKey();
+            Account account = entry.getValue();
+            Map<String,Span> spans = approvals.getOrDefault(contract, Map.of());
+            Evidence evidence = Evidence.collect(batch, contract, spans, hashes);
+            Result result = evaluate(account.input(batch.period(), evidence.terms().keySet()));
+            recordResult(c, batch, contract, result, JSON.writeValueAsString(evidence),
+                    evidence.inputHash(contract), run);
+            results.put(contract, result);
+        }
+        audit(c, "RECONCILE", snapshot, run);
+        return results;
     }
 
     private void recordResult(Connection c, Snapshot batch, String contract, Result r,

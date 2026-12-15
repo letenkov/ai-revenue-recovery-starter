@@ -49,7 +49,7 @@ for db in recovery_test revenue_recovery; do
   compose exec -T postgres psql -X -U app -d "$db" < scripts/check_audit_permissions.sql
   versions=$(compose exec -T postgres psql -XAt -U rr_migrator -d "$db" -c \
     "select string_agg(version, ',' order by installed_rank) from flyway_schema_history where success")
-  test "$versions" = "1,2"
+  test "$versions" = "1,2,3"
 done
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U app -d revenue_recovery <<'SQL'
 do $$

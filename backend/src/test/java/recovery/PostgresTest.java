@@ -62,6 +62,102 @@ class PostgresTest {
         Files.write(dir.resolve(MANIFEST), JSON.writeValueAsBytes(manifest));
     }
 
+    private void expire(DataSource db, UUID id) throws SQLException {
+        try (var c = db.getConnection(); var q = c.prepareStatement("""
+                update api_job set lease_until=now()-interval '1 second'
+                where tenant=? and id=? and status='RUNNING'
+                """)) {
+            q.setString(1, tenant);
+            q.setObject(2, id);
+            assertEquals(1, q.executeUpdate());
+        }
+    }
+
+    @Test void concurrentSubmissionAndWorkerRecovery() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            writeBatch(Snapshot.load(CoreTest.ROOT, "DEMO"), "web");
+            new RecoveryService(db, new Identity(tenant, "admin", ADMIN)).importBatch(dir);
+            var analyst = new RecoveryService(db, new Identity(tenant, "analyst", ANALYST));
+            var request = JSON.writeValueAsBytes(new JobRequest.Run("2026-11", "web"));
+            var workers = Executors.newFixedThreadPool(2);
+            UUID id;
+            try {
+                var ready = new java.util.concurrent.CyclicBarrier(2);
+                java.util.concurrent.Callable<UUID> submit = () -> {
+                    ready.await(5, TimeUnit.SECONDS);
+                    return analyst.submit(JobRequest.Kind.RUN, "one", request).id();
+                };
+                var a = workers.submit(submit);
+                var b = workers.submit(submit);
+                id = a.get(10, TimeUnit.SECONDS);
+                assertEquals(id, b.get(10, TimeUnit.SECONDS));
+            } finally {
+                workers.shutdownNow();
+            }
+            assertEquals("1", scalar(db, "select count(*) from api_job where tenant=?"));
+            var original = new JobWorker(db, java.util.List.of(tenant));
+            var replacement = new JobWorker(db, java.util.List.of(tenant));
+            var first = original.claim(tenant);
+            assertEquals(id, first.id());
+            assertEquals("RUNNING", analyst.job(id).orElseThrow().status());
+            assertNull(replacement.claim(tenant));
+            assertEquals(1, original.renew(first));
+            expire(db, id);
+            assertEquals(0, original.renew(first));
+            var second = replacement.claim(tenant);
+            assertEquals(2, second.attempt());
+            original.process(first);
+            assertEquals("0", scalar(db, "select count(*) from calculation where tenant=?"));
+            assertEquals("0", scalar(db, "select count(*) from audit_event where tenant=? and action='RECONCILE'"));
+            replacement.process(second);
+            assertEquals("SUCCEEDED", analyst.job(id).orElseThrow().status());
+            assertEquals("8", scalar(db, "select count(*) from calculation where tenant=?"));
+            assertEquals("1", scalar(db, "select count(*) from audit_event where tenant=? and action='RECONCILE'"));
+
+            UUID timeout = analyst.submit(JobRequest.Kind.RUN, "timeout", request).id();
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                assertEquals(attempt, original.claim(tenant).attempt());
+                expire(db, timeout);
+            }
+            assertNull(replacement.claim(tenant));
+            assertEquals("FAILED", analyst.job(timeout).orElseThrow().status());
+            assertEquals("TIMEOUT", scalar(db, "select error_code from api_job where tenant=? and status='FAILED'"));
+            assertEquals("0", scalar(db, "select count(*) from api_job where tenant=? and payload is not null"));
+        }
+    }
+
+    @Test void transientProcessingFailureSchedulesRetry() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            writeBatch(Snapshot.load(CoreTest.ROOT, "DEMO"), "retry");
+            new RecoveryService(db, new Identity(tenant, "admin", ADMIN)).importBatch(dir);
+            var analyst = new RecoveryService(db, new Identity(tenant, "analyst", ANALYST));
+            var request = JSON.writeValueAsBytes(new JobRequest.Run("2026-11", "retry"));
+            UUID id = analyst.submit(JobRequest.Kind.RUN, "run", request).id();
+            var worker = new JobWorker(db, java.util.List.of(tenant));
+            var claim = worker.claim(tenant);
+            var unavailable = mock(DataSource.class, delegatesTo(db));
+            doThrow(new SQLTransientConnectionException()).doAnswer(call -> db.getConnection())
+                    .when(unavailable).getConnection();
+            new JobWorker(unavailable, java.util.List.of(tenant)).process(claim);
+            assertEquals("PENDING", analyst.job(id).orElseThrow().status());
+            assertEquals("1", scalar(db, "select count(*) from audit_event where tenant=? and action='JOB_RETRY'"));
+            assertEquals("1", scalar(db, """
+                    select count(*) from api_job j join audit_event a on j.tenant=a.tenant and j.id=a.correlation_id
+                    where j.tenant=? and a.action='JOB_RETRY' and j.ready_at >= a.created_at + interval '2 seconds'
+                    """));
+            try (var c = db.getConnection(); var q = c.prepareStatement("update api_job set ready_at=now() where tenant=?")) {
+                q.setString(1, tenant);
+                assertEquals(1, q.executeUpdate());
+            }
+            worker.poll();
+            assertEquals("SUCCEEDED", analyst.job(id).orElseThrow().status());
+        }
+    }
+
     @Test void invalidManifestDateIsRecordedAsDataError() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {

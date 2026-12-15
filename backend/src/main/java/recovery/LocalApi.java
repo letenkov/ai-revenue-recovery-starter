@@ -1,6 +1,10 @@
 package recovery;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.annotation.Bean;
@@ -23,6 +27,7 @@ import java.sql.SQLException;
 import java.util.*;
 
 @RestController
+@EnableScheduling
 @DependsOnDatabaseInitialization
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 class LocalApi {
@@ -30,6 +35,10 @@ class LocalApi {
 
     LocalApi(DataSource db) throws SQLException {
         Application.requireRuntime(db);
+        // Fail before accepting HTTP traffic when the local database still needs V3.
+        try (var c = db.getConnection(); var query = c.createStatement()) {
+            query.execute("select id from api_job where false");
+        }
         this.db = db;
     }
 
@@ -65,14 +74,23 @@ class LocalApi {
     }
 
     @Bean
+    JobWorker worker(Environment env) throws IOException {
+        var configured = Snapshot.JSON.readValue(env.getRequiredProperty("RR_API_IDENTITIES"), Account[].class);
+        return new JobWorker(db, Arrays.stream(configured).map(Account::tenant).distinct().toList());
+    }
+
+    @Bean
     SecurityFilterChain apiSecurity(HttpSecurity http, Environment env) throws Exception {
         var tokens = accounts(env.getRequiredProperty("RR_API_IDENTITIES"));
         AuthenticationEntryPoint unauthorized = (req, res, ex) ->
                 reject(res, 401, new Problem("UNAUTHORIZED", "Authentication required"));
         return http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(c -> c.disable())
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs"))
                 .authorizeHttpRequests(a -> a
-                        .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized)
                         .accessDeniedHandler((req, res, ex) ->
@@ -80,6 +98,48 @@ class LocalApi {
                 .oauth2ResourceServer(o -> o.authenticationEntryPoint(unauthorized)
                         .opaqueToken(t -> t.introspector(tokens)))
                 .build();
+    }
+
+    private static String key(HttpServletRequest request) {
+        var values = Collections.list(request.getHeaders("Idempotency-Key"));
+        Snapshot.require(values.size() == 1, "IDEMPOTENCY_KEY");
+        return values.get(0);
+    }
+
+    @PostMapping(value = "/api/v1/imports", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ResponseEntity<RecoveryService.Job> submitImport(HttpServletRequest request,
+            @RequestPart(value = "snapshot", required = false) MultipartFile snapshot,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        String key = key(request);
+        Snapshot.require(snapshot != null && request.getParts().size() == 1
+                && snapshot.getSize() > 0 && snapshot.getSize() <= Snapshot.LIMIT, "SNAPSHOT");
+        var service = new RecoveryService(db, principal.getAttribute("identity"));
+        return ResponseEntity.accepted().body(service.submit(JobRequest.Kind.IMPORT, key, snapshot.getBytes()));
+    }
+
+    @PostMapping(value = "/api/v1/runs", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<RecoveryService.Job> submitRun(HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        String key = key(request);
+        var run = JobRequest.run(request.getInputStream().readNBytes(16_385));
+        var service = new RecoveryService(db, principal.getAttribute("identity"));
+        return ResponseEntity.accepted().body(service.submit(JobRequest.Kind.RUN, key,
+                Snapshot.JSON.writeValueAsBytes(run)));
+    }
+
+    @ExceptionHandler(SecurityException.class)
+    ResponseEntity<Problem> forbidden() {
+        return ResponseEntity.status(403).body(new Problem("FORBIDDEN", "Access denied"));
+    }
+
+    @ExceptionHandler({Csv.Invalid.class, MultipartException.class})
+    ResponseEntity<Problem> invalid(Exception error) {
+        String code = error instanceof Csv.Invalid invalid ? invalid.code : "SNAPSHOT";
+        return switch (code) {
+            case "IDEMPOTENCY_CONFLICT" -> ResponseEntity.status(409).body(new Problem("CONFLICT", "Key already used"));
+            case "NOT_FOUND" -> ResponseEntity.status(404).body(new Problem(code, "Snapshot not found"));
+            default -> ResponseEntity.status(422).body(new Problem("VALIDATION_ERROR", code));
+        };
     }
 
     @GetMapping("/api/v1/jobs/{jobId}")
@@ -94,7 +154,7 @@ class LocalApi {
         }
         if (!id.toString().equalsIgnoreCase(jobId)) return missing;
         var service = new RecoveryService(db, principal.getAttribute("identity"));
-        var job = service.importJob(id);
+        var job = service.job(id);
         if (job.isEmpty()) return missing;
         return ResponseEntity.ok(job.get());
     }
