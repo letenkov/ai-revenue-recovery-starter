@@ -28,16 +28,21 @@
 ```sh
 if [ ! -e .env ]; then
   (umask 077 && sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(openssl rand -hex 24)/" \
+    -e "s/^MIGRATOR_PASSWORD=$/MIGRATOR_PASSWORD=$(openssl rand -hex 24)/" \
     -e "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env.example > .env)
+fi
+if ! grep -q '^MIGRATOR_PASSWORD=' .env; then
+  printf '\nMIGRATOR_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
 fi
 docker compose up -d --build --wait
 docker compose ps
 ```
 
-Для существующего `.env` задайте разные непустые `POSTGRES_PASSWORD` (администратор) и `DB_PASSWORD` (приложение).
+Для существующего `.env` задайте разные непустые `POSTGRES_PASSWORD` (администратор), `MIGRATOR_PASSWORD` (Flyway) и `DB_PASSWORD` (приложение).
 PostgreSQL 17 доступен на `127.0.0.1:5432`. При занятом порте измените `DB_PORT` в `.env`.
-На пустом томе создаются роль `app` без прав суперпользователя и две базы — `revenue_recovery` и `recovery_test`.
-Схему создаёт Flyway при запуске backend и интеграционного теста.
+На пустом томе владельцем баз `revenue_recovery` и `recovery_test` становится `rr_migrator`. Приложение подключается под `DB_USER` (по умолчанию `app`) с правами группы `rr_runtime`.
+
+**Для старого тома V1** после пересоздания контейнера и до запуска Maven выполните [переход на раздельные роли](backend/README.md#переход-с-локальной-v1). Для нового тома этот шаг пропустите.
 
 Для [backend](backend/README.md) в текущем терминале загрузите созданный выше файл и задайте JDBC URL.
 
@@ -46,7 +51,8 @@ PostgreSQL 17 доступен на `127.0.0.1:5432`. При занятом по
 export DB_USER DB_PASSWORD
 export DB_URL="jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}"
 export RR_TEST_DB_URL="jdbc:postgresql://${DB_HOST}:${DB_PORT}/recovery_test"
-(cd backend && ./mvnw clean verify)
+(cd backend && SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw clean verify)
+DB_USER=rr_migrator DB_PASSWORD="$MIGRATOR_PASSWORD" java -jar backend/target/revenue-recovery-0.1.0.jar migrate
 ```
 
 `docker compose down` останавливает сервис и сохраняет том `pgdata`. Изменение паролей или имён в `.env` не переинициализирует существующий том.

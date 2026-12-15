@@ -9,6 +9,13 @@ import java.nio.file.Path;
 public class Application {
     public static void main(String[] args) {
         try {
+            if (args.length == 1 && args[0].equals("migrate")) {
+                // A separate process receives the schema owner's credentials.
+                try (var context = SpringApplication.run(Application.class, "--spring.flyway.enabled=true")) {
+                    context.getBean("flyway");
+                }
+                return;
+            }
             var identity = new Identity(System.getenv("RR_TENANT"), System.getenv("RR_ACTOR"),
                     Identity.Role.valueOf(System.getenv("RR_ROLE")));
             if (args.length == 2 && args[0].equals("validate")) {
@@ -22,10 +29,17 @@ public class Application {
                         "invoices", accounts.stream().mapToInt(a -> a.invoices.size()).sum())));
                 return;
             }
-            var app = new SpringApplication(Application.class);
-            app.setAddCommandLineProperties(false);
-            try (var context = app.run()) {
-                var service = new RecoveryService(context.getBean(DataSource.class), identity);
+            try (var context = SpringApplication.run(Application.class, "--spring.flyway.enabled=false")) {
+                var db = context.getBean(DataSource.class);
+                try (var connection = db.getConnection(); var query = connection.createStatement();
+                     var rows = query.executeQuery("""
+                             select pg_has_role('rr_runtime','USAGE')
+                                and not pg_has_role('rr_migrator','MEMBER')
+                                and not has_table_privilege('public.audit_event','TRUNCATE')
+                             """)) {
+                    if (!rows.next() || !rows.getBoolean(1)) throw new SecurityException("RUNTIME_ROLE_REQUIRED");
+                }
+                var service = new RecoveryService(db, identity);
                 if (args.length == 2 && args[0].equals("import")) {
                     System.out.println(service.importBatch(Path.of(args[1])));
                 } else if (args.length == 4 && args[0].equals("inspect")) {
