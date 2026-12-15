@@ -10,8 +10,11 @@ import javax.sql.DataSource;
 import java.nio.file.*;
 import java.sql.*;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.*;
 import static recovery.Identity.Role.*;
 import static recovery.Snapshot.*;
 
@@ -21,7 +24,13 @@ class PostgresTest {
     final String tenant = "synthetic-" + UUID.randomUUID();
 
     private String scalar(DataSource db, String sql) throws SQLException {
-        try (var connection = db.getConnection(); var query = connection.prepareStatement(sql)) {
+        try (var connection = db.getConnection()) {
+            return scalar(connection, sql);
+        }
+    }
+
+    private String scalar(Connection connection, String sql) throws SQLException {
+        try (var query = connection.prepareStatement(sql)) {
             query.setString(1, tenant);
             try (var rows = query.executeQuery()) {
                 assertTrue(rows.next());
@@ -36,6 +45,75 @@ class PostgresTest {
         Files.createDirectories(dir.resolve("contracts"));
         for (var entry : batch.files().entrySet()) Files.write(dir.resolve(entry.getKey()), entry.getValue());
         Files.write(dir.resolve(MANIFEST), JSON.writeValueAsBytes(manifest));
+    }
+
+    @Test void rollbackPartialImportAndRetry() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var identity = new Identity(tenant, "admin", ADMIN);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "retry");
+            String files = "select count(*) from source_file where tenant=?";
+            String snapshots = "select count(*) from snapshot where tenant=?";
+            String jobs = "select count(*) from import_job where tenant=?";
+            String audit = "select count(*) from audit_event where tenant=?";
+
+            // Only intercept the first transaction. PostgreSQL itself rejects the duplicate key.
+            try (var real = db.getConnection()) {
+                var injected = new AtomicReference<SQLException>();
+                var connection = mock(Connection.class, delegatesTo(real));
+                var failing = mock(DataSource.class, delegatesTo(db));
+                doReturn(connection).doAnswer(call -> db.getConnection()).when(failing).getConnection();
+                doAnswer(call -> {
+                    if ("1".equals(scalar(real, files))) {
+                        assertEquals("1", scalar(real, snapshots));
+                        assertEquals("1", scalar(real, jobs + " and status='SUCCEEDED'"));
+                        try (var duplicate = real.prepareStatement(
+                                "insert into source_file select * from source_file where tenant=?")) {
+                            duplicate.setString(1, tenant);
+                            SQLException error = assertThrows(SQLException.class, duplicate::executeUpdate);
+                            injected.set(error);
+                            throw error;
+                        }
+                    }
+                    return real.prepareStatement(call.getArgument(0, String.class));
+                }).when(connection).prepareStatement(startsWith("insert into source_file"));
+
+                var admin = new RecoveryService(failing, identity);
+                var error = assertThrows(Csv.Invalid.class, () -> admin.importBatch(dir));
+                assertEquals("IMPORT_FAILED", error.code);
+                assertNotNull(injected.get(), "Expected an error after the first file was written");
+                assertEquals("23505", injected.get().getSQLState());
+                verify(connection).rollback();
+            }
+
+            assertEquals("0", scalar(db, snapshots));
+            assertEquals("0", scalar(db, files));
+            assertEquals("1", scalar(db, jobs));
+            assertEquals("1", scalar(db, audit));
+            String failures = """
+                    select count(*) from import_job j join audit_event a
+                    on a.tenant=j.tenant and a.correlation_id=j.id
+                    where j.tenant=? and j.status='FAILED' and j.error_code='IMPORT_FAILED'
+                    and a.action='IMPORT_FAILED' and a.actor=j.actor
+                    """;
+            assertEquals("1", scalar(db, failures));
+
+            var admin = new RecoveryService(db, identity);
+            UUID retry = admin.importBatch(dir);
+            assertEquals(retry, admin.importBatch(dir));
+            assertEquals("1", scalar(db, snapshots));
+            assertEquals(String.valueOf(batch.files().size()), scalar(db, files));
+            assertEquals("2", scalar(db, jobs));
+            assertEquals("2", scalar(db, audit));
+            assertEquals("1", scalar(db, failures));
+            assertEquals(retry.toString(), scalar(db, """
+                    select j.id from import_job j join audit_event a
+                    on a.tenant=j.tenant and a.correlation_id=j.id
+                    where j.tenant=? and j.status='SUCCEEDED' and a.action='IMPORT'
+                    """));
+        }
     }
 
     @Test void migrateImportApproveReconcileAndSupersede() throws Exception {
