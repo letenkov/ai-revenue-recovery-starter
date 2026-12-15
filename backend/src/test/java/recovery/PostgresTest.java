@@ -62,6 +62,27 @@ class PostgresTest {
         Files.write(dir.resolve(MANIFEST), JSON.writeValueAsBytes(manifest));
     }
 
+    @Test void invalidManifestDateIsRecordedAsDataError() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "admin", ADMIN));
+            writeBatch(Snapshot.load(CoreTest.ROOT, "DEMO"), "invalid-date");
+            Path file = dir.resolve(MANIFEST);
+            var manifest = (ObjectNode) JSON.readTree(Files.readAllBytes(file));
+            Files.write(file, JSON.writeValueAsBytes(manifest.put("as_of", "2026-02-30")));
+            var error = assertThrows(Csv.Invalid.class, () -> admin.importBatch(dir));
+            assertEquals("MANIFEST_AS_OF", error.code);
+            assertEquals("0", scalar(db, "select count(*) from snapshot where tenant=?"));
+            assertEquals("1", scalar(db, """
+                    select count(*) from import_job j join audit_event a
+                    on a.tenant=j.tenant and a.correlation_id=j.id
+                    where j.tenant=? and j.status='FAILED' and j.record_number=0
+                    and j.error_code='MANIFEST_AS_OF' and a.action='IMPORT_FAILED' and a.resource=j.error_code
+                    """));
+        }
+    }
+
     @Test void runtimeCannotAdministerAuditOrSchema() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"));

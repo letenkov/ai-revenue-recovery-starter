@@ -100,6 +100,30 @@ class CoreTest {
         assertThrows(Csv.Invalid.class, () -> parse(batch.files(),"DEMO"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "period,2026-13,MANIFEST_PERIOD",
+        "period,2026-1,MANIFEST_PERIOD",
+        "as_of,2026-02-30,MANIFEST_AS_OF",
+        "as_of,2026/12/15,MANIFEST_AS_OF"
+    })
+    void invalidManifestDates(String field, String value, String code) throws Exception {
+        var files = batch.files();
+        var manifest = (ObjectNode) JSON.readTree(files.get(MANIFEST));
+        files.put(MANIFEST, JSON.writeValueAsBytes(manifest.put(field, value)));
+        var error = assertThrows(Csv.Invalid.class, () -> parse(files, "DEMO"));
+        assertEquals(code, error.code);
+        assertEquals(0, error.row);
+    }
+
+    @Test void missingManifestAndEscapedNulInSnapshotId() throws Exception {
+        var files = batch.files();
+        var manifest = (ObjectNode) JSON.readTree(files.remove(MANIFEST));
+        assertEquals("MANIFEST", assertThrows(Csv.Invalid.class, () -> parse(files, "DEMO")).code);
+        files.put(MANIFEST, JSON.writeValueAsBytes(manifest.put("snapshot_id", "bad\0id")));
+        assertEquals("MANIFEST", assertThrows(Csv.Invalid.class, () -> parse(files, "DEMO")).code);
+    }
+
     static void change(Map<String,byte[]> files, String file, String text) throws Exception {
         var m = (ObjectNode) JSON.readTree(files.get(MANIFEST));
         files.put(file, text.getBytes(StandardCharsets.UTF_8));
