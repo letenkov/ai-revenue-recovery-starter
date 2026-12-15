@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "evidence_ids",
+    "unresolved_questions",
+    "suggested_review"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "SUPPORTED",
+        "INCONCLUSIVE"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "evidence_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "unresolved_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "suggested_review": {
+      "type": "string",
+      "maxLength": 1000
+    }
+  }
+}

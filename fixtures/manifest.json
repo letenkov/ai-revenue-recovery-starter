@@ -1,0 +1,25 @@
+{
+  "schema_version": "0.1",
+  "snapshot_id": "DEMO-2026-11",
+  "synthetic": true,
+  "tenant": "DEMO",
+  "period": "2026-11",
+  "as_of": "2026-12-15",
+  "files": {
+    "contracts/C-A.md": "885d26bf29b3ae09b30a797fcdd5f9afc5598ec7727d93ab16040b51270099f2",
+    "contracts/C-B.md": "22711005b12f2e8f03ab4de1178bce88ca8934003b0c75c822f32a9c42013d05",
+    "contracts/C-C.md": "080ee6dbe798f6262a253a1ab7d35e6747985d63290355d672a5b5892104f014",
+    "contracts/C-D.md": "465a2684646ea9084acccb2d698364bef9d0ae2f49ca5341df5eb12781c05b95",
+    "contracts/C-E.md": "9a7f5acfb6c8d759dedc2bc2d325591ff721fbc4801754da49886a471b61555d",
+    "contracts/C-F.md": "0d5faf5a2bd9106e1c7b413b4e8c30d4b054742f9086573dd4ee410533ad351e",
+    "contracts/C-G.md": "3fa83f0b13df1f49399bf31dc7c2e649171005a1af38e65a0a6a6f8a0ca432b8",
+    "contracts/C-H.md": "ffbd8c5be1f9b9c7b5e42f098db6620bdd16c1f85c4421bba903d8c5dbd11a1b",
+    "contracts.csv": "c36e6b4461f3059ef252a4900361b8a5c3a932af35159784a066f56e66c1878a",
+    "coverage.csv": "762aebbc2a74518a51ad272f71ad3553f4496e27d749ff3386dbf771e6e5321f",
+    "evals.jsonl": "db00f326d732de501e38eeabcd68eb6309bd48c50de7fb694c7a2655daf7eb79",
+    "expected.csv": "4b5952b5d369727db5a3e22d21c7def8a87857cde9a08eea89f5d3ae897ca63d",
+    "invoices.csv": "97efe593a899d2a1babc6646e3b237a9a62580ae42d53d8f5da9a2a5f56cacf6",
+    "payments.csv": "b83a983e9f9bba8b6e99c63e35bef9e4be23784a0b8885126ecc27c69d6ea27d",
+    "service_events.csv": "d894968cf69642a3b9c7ba3fcbc10a337da80b1d5cb461799e6f40e3f3825862"
+  }
+}

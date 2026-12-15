@@ -1,0 +1,730 @@
+openapi: 3.0.3
+info:
+  title: AI Revenue Recovery API (draft)
+  version: 0.1.0
+  description: Initial endpoints. Import snapshot archive is bounded and validated;
+    final document management and export endpoints to be specified in M1/M2.
+servers:
+- url: http://localhost:8080
+security:
+- bearerAuth: []
+paths:
+  /api/v1/imports:
+    post:
+      operationId: importSnapshot
+      responses:
+        '202':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: &id001
+          type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                snapshot:
+                  type: string
+                  format: binary
+              required:
+              - snapshot
+              additionalProperties: false
+  /api/v1/jobs/{jobId}:
+    get:
+      operationId: getJob
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: *id001
+  /api/v1/runs:
+    post:
+      operationId: runReconciliation
+      responses:
+        '202':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRequest'
+  /api/v1/findings:
+    get:
+      operationId: listFindings
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindingList'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: period
+        in: query
+        required: true
+        schema: &id002
+          type: string
+          pattern: ^\d{4}-(0[1-9]|1[0-2])$
+  /api/v1/findings/{findingId}:
+    get:
+      operationId: getFinding
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: findingId
+        in: path
+        required: true
+        schema: *id001
+  /api/v1/findings/{findingId}/investigations:
+    post:
+      operationId: startInvestigation
+      responses:
+        '202':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: findingId
+        in: path
+        required: true
+        schema: *id001
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+  /api/v1/findings/{findingId}/review:
+    post:
+      operationId: reviewFinding
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: findingId
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Review'
+  /api/v1/findings/{findingId}/recoveries:
+    post:
+      operationId: recordRecovery
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: findingId
+        in: path
+        required: true
+        schema: *id001
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Recovery'
+  /api/v1/contract-terms/{termId}/approval:
+    post:
+      operationId: approveTerm
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  termId: *id001
+                  status:
+                    enum:
+                    - APPROVED
+                required:
+                - termId
+                - status
+                additionalProperties: false
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: termId
+        in: path
+        required: true
+        schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TermApproval'
+  /api/v1/evidence/{evidenceId}:
+    get:
+      operationId: getEvidence
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evidence'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: evidenceId
+        in: path
+        required: true
+        schema: *id001
+  /api/v1/dashboard:
+    get:
+      operationId: getDashboard
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: period
+        in: query
+        required: true
+        schema: *id002
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Problem:
+      type: object
+      properties:
+        code: *id001
+        message: *id001
+        correlationId: *id001
+      required:
+      - code
+      - message
+      - correlationId
+      additionalProperties: false
+    Job:
+      type: object
+      properties:
+        id: *id001
+        status:
+          enum:
+          - PENDING
+          - RUNNING
+          - SUCCEEDED
+          - FAILED
+        correlationId: *id001
+      required:
+      - id
+      - status
+      - correlationId
+      additionalProperties: false
+    RunRequest:
+      type: object
+      properties:
+        period: *id002
+        snapshotId: *id001
+      required:
+      - period
+      - snapshotId
+      additionalProperties: false
+    Finding:
+      type: object
+      properties:
+        id: *id001
+        revisionId: *id001
+        contractId: *id001
+        period: *id002
+        potential: &id004
+          type: string
+          pattern: ^\d+\.\d{2}$
+        currency:
+          enum:
+          - RUB
+        status:
+          enum:
+          - CANDIDATE
+          - IN_REVIEW
+          - CONFIRMED
+          - REJECTED
+          - PARTIALLY_RECOVERED
+          - RECOVERED
+          - SUPERSEDED
+        rowVersion: &id003
+          type: integer
+          minimum: 0
+        evidenceIds:
+          type: array
+          items: *id001
+      required:
+      - id
+      - revisionId
+      - contractId
+      - period
+      - potential
+      - currency
+      - status
+      - rowVersion
+      - evidenceIds
+      additionalProperties: false
+    Review:
+      type: object
+      properties:
+        decision:
+          enum:
+          - CONFIRM
+          - REJECT
+        expectedVersion: *id003
+        confirmedAmount: *id004
+        reason:
+          type: string
+          minLength: 1
+      required:
+      - decision
+      - expectedVersion
+      - confirmedAmount
+      - reason
+      additionalProperties: false
+    Recovery:
+      type: object
+      properties:
+        paymentId: *id001
+        allocationId: *id001
+        amount: *id004
+        expectedVersion: *id003
+        reason: *id001
+      required:
+      - paymentId
+      - allocationId
+      - amount
+      - expectedVersion
+      - reason
+      additionalProperties: false
+    TermApproval:
+      type: object
+      properties:
+        expectedVersion: *id003
+        reason: *id001
+      required:
+      - expectedVersion
+      - reason
+      additionalProperties: false
+    Evidence:
+      type: object
+      properties:
+        id: *id001
+        sourceId: *id001
+        sourceHash: *id001
+        locator: *id001
+        excerpt: *id001
+      required:
+      - id
+      - sourceId
+      - sourceHash
+      - locator
+      - excerpt
+      additionalProperties: false
+    FindingList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          maxItems: 100
+        truncated:
+          type: boolean
+      required:
+      - items
+      - truncated
+      additionalProperties: false
+    Dashboard:
+      type: object
+      properties:
+        period: *id002
+        potential: *id004
+        confirmed: *id004
+        recovered: *id004
+        blockedCount: *id003
+      required:
+      - period
+      - potential
+      - confirmed
+      - recovered
+      - blockedCount
+      additionalProperties: false

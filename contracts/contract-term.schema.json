@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Contract term proposal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "base_fee",
+    "included_qty",
+    "overage_price",
+    "currency",
+    "effective_from",
+    "effective_to_exclusive",
+    "needs_review",
+    "ambiguities",
+    "evidence"
+  ],
+  "properties": {
+    "base_fee": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d+\\.\\d{2}$"
+    },
+    "included_qty": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "overage_price": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d+\\.\\d{2}$"
+    },
+    "currency": {
+      "enum": [
+        "RUB",
+        null
+      ]
+    },
+    "effective_from": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "effective_to_exclusive": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "needs_review": {
+      "type": "boolean"
+    },
+    "ambiguities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "source_ref",
+          "quote"
+        ],
+        "properties": {
+          "field": {
+            "enum": [
+              "base_fee",
+              "included_qty",
+              "overage_price",
+              "currency",
+              "effective_from",
+              "effective_to_exclusive"
+            ]
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

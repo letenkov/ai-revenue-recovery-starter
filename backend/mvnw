@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if command -v mvn >/dev/null && mvn -v | grep -q '^Apache Maven 3\.9\.9 '; then
+  exec mvn "$@"
+fi
+url=$(sed -n 's/^distributionUrl=//p' .mvn/wrapper/maven-wrapper.properties)
+base="${MAVEN_USER_HOME:-$HOME/.m2}/wrapper/dists/recovery"
+exe="$base/apache-maven-3.9.9/bin/mvn"
+if [ ! -x "$exe" ]; then
+  mkdir -p "$base"
+  tmp=$(mktemp -d "$base/temp.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsS "$url" -o "$tmp/maven.zip"
+  curl -fsS "$url.sha512" -o "$tmp/checksum"
+  echo "$(cat "$tmp/checksum")  $tmp/maven.zip" | shasum -a 512 -c -
+  unzip -q "$tmp/maven.zip" -d "$tmp"
+  mv "$tmp/apache-maven-3.9.9" "$base/"
+  rm -rf "$tmp"
+  trap - EXIT
+fi
+exec "$exe" "$@"

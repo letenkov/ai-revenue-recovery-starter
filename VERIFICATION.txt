@@ -1,0 +1,11 @@
+C-A CANDIDATE 267500.00 150000.00 117500.00
+C-B CLEAR 150000.00 150000.00 0.00
+C-C BLOCKED   
+C-D CLEAR 150000.00 150000.00 0.00
+C-E CANDIDATE 150000.00 0.00 150000.00
+C-F OVERBILLED_OUT_OF_SCOPE 175000.00 200000.00 -25000.00
+C-G CLEAR 150000.00 150000.00 0.00
+C-H BLOCKED   
+PASS: 8 synthetic cases and manifest checksums
+
+Scope: independent smoke check of fixture amounts and hashes only. Java application, API implementation, security, LLM and integration tests not implemented or run.

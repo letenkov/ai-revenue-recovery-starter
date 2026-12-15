@@ -1,0 +1,9 @@
+contract_id,version_id,effective_from,effective_to_exclusive,base_fee,included_qty,overage_price,currency,approval_status,document_ref
+C-A,C-A-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-A.md
+C-B,C-B-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-B.md
+C-C,C-C-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-C.md
+C-D,C-D-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-D.md
+C-E,C-E-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-E.md
+C-F,C-F-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-F.md
+C-G,C-G-V1,2026-01-01,2027-01-01,150000.00,100,2500.00,RUB,APPROVED,contracts/C-G.md
+C-H,C-H-V1,2026-01-01,2026-11-15,150000.00,100,2500.00,RUB,APPROVED,contracts/C-H.md
