@@ -64,6 +64,11 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
         }
     }
 
+    static void checkName(String name) {
+        require(HEADERS.containsKey(name) || name.matches("contracts/[^/\\\\]+\\.md")
+                    || name.equals("expected.csv") || name.equals("evals.jsonl"), "FILE_NAME");
+    }
+
     static Snapshot load(Path root, String tenant) throws IOException {
         byte[] manifest = read(root, MANIFEST);
         Map<String,byte[]> files = new TreeMap<>();
@@ -72,8 +77,7 @@ record Snapshot(String id, YearMonth period, String hash, Map<String,byte[]> fil
         long total = manifest.length;
         while (names.hasNext()) {
             String name = names.next();
-            require(HEADERS.containsKey(name) || name.matches("contracts/[^/\\\\]+\\.md")
-                    || name.equals("expected.csv") || name.equals("evals.jsonl"), "FILE_NAME");
+            checkName(name);
             byte[] data = read(root, name);
             total += data.length;
             require(total <= 100_000_000, "BATCH_SIZE");

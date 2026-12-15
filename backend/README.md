@@ -35,7 +35,7 @@ docker compose exec -T postgres sh -ec 'PGPASSWORD="$DB_PASSWORD" psql -X -h 127
 
 1. Остановите процессы backend. Сделайте и проверьте резервные копии обеих баз и ролей. Сохраните прежние DB_NAME, DB_USER и пароли. Добавьте отдельный MIGRATOR_PASSWORD в .env по инструкции в корне.
 2. Из корня выполните `docker compose up -d --build --wait`, затем один раз `./scripts/upgrade_local_roles.sh`. Скрипт проверяет владельцев, создаёт роли, передаёт обе базы и объекты V1 мигратору. Каждая база обновляется в отдельной транзакции. При частичном сбое восстановите копии на отдельном томе перед повтором.
-3. Выполните сборку и migrate по инструкции выше. Убедитесь в успешном применении V2, проверьте права и сохранность записей. V1 не редактируйте. Для отката используйте проверенные копии на отдельном томе.
+3. Выполните сборку и migrate по инструкции выше. Убедитесь в успешном применении V2 и V3, проверьте права и сохранность записей. V1 не редактируйте. Для отката используйте проверенные копии на отдельном томе.
 
 ## Сценарий ручной сверки
 
@@ -68,11 +68,10 @@ RR_ACTOR=demo-analyst RR_ROLE=ANALYST java -jar "$jar" run DEMO-2026-11
 
 ## Локальный API M2
 
-Запуск из backend после сборки и migrate с переменными DB_URL, DB_USER и DB_PASSWORD. Нужны JDK 21 с keytool, OpenSSL, shasum и curl. Только для синтетики. Команды создают временный сертификат и случайный токен для чтения задания импорта в DEMO. Запустите в одном терминале.
+Запуск из backend после сборки и migrate с переменными DB_URL, DB_USER и DB_PASSWORD. Нужны JDK 21 с keytool, OpenSSL, shasum, Python 3 и curl. Для существующей базы V2 перед запуском выполните migrate под rr_migrator. Только для синтетики. Команды создают временный сертификат и отдельные токены для импорта и расчёта в DEMO. Запустите в одном терминале.
 
 ```sh
 jar=target/revenue-recovery-0.1.0.jar
-job=$(RR_TENANT=DEMO RR_ACTOR=demo-admin RR_ROLE=ADMIN java -jar "$jar" import ../fixtures | grep -E '^[0-9a-f-]{36}$')
 tls_dir=$(mktemp -d)
 export SERVER_SSL_KEY_STORE="file:$tls_dir/local.p12"
 export SERVER_SSL_KEY_STORE_PASSWORD=$(openssl rand -hex 24)
@@ -83,20 +82,60 @@ keytool -exportcert -alias local -keystore "$tls_dir/local.p12" \
   -storepass:env SERVER_SSL_KEY_STORE_PASSWORD -rfc -file "$tls_dir/local.pem"
 token=$(openssl rand -hex 32)
 digest=$(printf %s "$token" | shasum -a 256 | cut -d' ' -f1)
-export RR_API_IDENTITIES="[{\"tenant\":\"DEMO\",\"actor\":\"local-admin\",\"role\":\"ADMIN\",\"sha256\":\"$digest\"}]"
+analyst_token=$(openssl rand -hex 32)
+analyst_digest=$(printf %s "$analyst_token" | shasum -a 256 | cut -d' ' -f1)
+export RR_API_IDENTITIES="[{\"tenant\":\"DEMO\",\"actor\":\"local-admin\",\"role\":\"ADMIN\",\"sha256\":\"$digest\"},{\"tenant\":\"DEMO\",\"actor\":\"local-analyst\",\"role\":\"ANALYST\",\"sha256\":\"$analyst_digest\"}]"
 java -jar "$jar" serve-local &
 api_pid=$!
 ```
 
-После запуска сервера проверьте ответ. При успешном импорте получите id задания, статус SUCCEEDED и correlationId.
+После запуска сервера создайте архив из синтетических файлов manifest. При повторной отправке используйте те же байты ZIP и тот же Idempotency-Key.
 
 ```sh
-printf 'Authorization: Bearer %s\n' "$token" | curl -fsS --cacert "$tls_dir/local.pem" \
-  -H @- "https://127.0.0.1:8080/api/v1/jobs/$job"
-kill "$api_pid"
-unset token digest RR_API_IDENTITIES SERVER_SSL_KEY_STORE SERVER_SSL_KEY_STORE_PASSWORD
+python3 - "$tls_dir/demo.zip" <<'PYZIP'
+import json, sys, zipfile
+from pathlib import Path
+root = Path("../fixtures")
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for name in ["manifest.json", *json.loads((root / "manifest.json").read_text())["files"]]:
+        z.write(root / name, name)
+PYZIP
+api=https://127.0.0.1:8080/api/v1
+request_job() {
+  bearer=$1
+  shift
+  printf 'Authorization: Bearer %s\n' "$bearer" | curl -fsS --cacert "$tls_dir/local.pem" -H @- "$@"
+}
+read_job_id() { python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+job=$(request_job "$token" -H 'Idempotency-Key: demo-upload-1' -F "snapshot=@$tls_dir/demo.zip" "$api/imports" | read_job_id)
+request_job "$token" "$api/jobs/$job"
 ```
 
-После остановки удалите временные файлы сертификата из каталога `$tls_dir`. Не сохраняйте токены в репозитории. Массив RR_API_IDENTITIES задаёт соответствие SHA-256 токена, клиента, сотрудника и роли. Пустой список, неизвестная роль и повторный хеш запрещены. Для отзыва токена удалите запись и перезапустите процесс. Автоматического истечения срока у локальных токенов нет.
+Повторяйте GET до SUCCEEDED или FAILED. После успешного импорта контролёр может проверить и подтвердить условия через inspect и approve из раздела ручной сверки. Без подтверждений задание расчёта успешно сохранит исходы BLOCKED. После изменения подтверждений запускайте новый расчёт с новым ключом.
 
-Доступ к GET /api/v1/jobs/{jobId} разрешён ADMIN и AUDITOR своего клиента. Для других ролей ответ 403, без действующего Bearer 401, для неизвестного или чужого задания 404. Успешное чтение добавляет JOB_READ в audit_event. Для обычных команд CLI веб-сервер не запускается.
+```sh
+run=$(request_job "$analyst_token" -H 'Idempotency-Key: demo-run-1' -H 'Content-Type: application/json' \
+  -d '{"period":"2026-11","snapshotId":"DEMO-2026-11"}' "$api/runs" | read_job_id)
+request_job "$analyst_token" "$api/jobs/$run"
+```
+
+После проверки остановите сервер и удалите временный архив и сертификат.
+
+```sh
+kill "$api_pid"
+unset token analyst_token digest analyst_digest bearer RR_API_IDENTITIES SERVER_SSL_KEY_STORE SERVER_SSL_KEY_STORE_PASSWORD
+```
+
+Не сохраняйте токены в репозитории. Массив RR_API_IDENTITIES задаёт соответствие SHA-256 токена, клиента, сотрудника и роли. Отзыв требует удаления записи и перезапуска процесса. Автоматического истечения срока у локальных токенов нет.
+
+| Маршрут | Роль | Ответ |
+|---|---|---|
+| POST /api/v1/imports | ADMIN | 202, задание импорта ZIP |
+| POST /api/v1/runs | ANALYST | 202, задание расчёта |
+| GET /api/v1/jobs/{jobId} | ADMIN для импорта, ANALYST для расчёта, AUDITOR для обоих | 200, id, status и correlationId |
+
+Оба POST требуют один непустой Idempotency-Key до 256 символов. Область ключа — клиент и операция. Сравниваются байты ZIP без multipart-обёртки или нормализованные поля JSON. Для другого содержимого с тем же ключом возвращается 409. Без Bearer ответ 401, без прав 403, для чужого или неизвестного объекта 404. Ошибка параметров или несовпадение периода даёт 422. Ошибки содержимого ZIP определяются асинхронно. При FAILED код причины доступен в api_job.error_code и аудите JOB_FAILED по correlationId.
+
+Лимиты стенда — архив и каждый файл до 25 000 000 байт, распакованный набор до 100 000 000 байт, до 2048 записей ZIP, JSON до 16 384 байт. Принимается одна часть snapshot. В корне архива ожидаются manifest.json и перечисленные файлы с путями по CSV-контракту. Пакет остаётся в PostgreSQL до завершения задания. Временный ZIP удаляется после разбора. Не отправляйте реальные данные.
+
+При обновлении с V2 проверьте резервную копию и остановите старый сервер перед migrate. При откате остановите обработчики и восстановите копию в отдельной БД. Не редактируйте применённые миграции.
