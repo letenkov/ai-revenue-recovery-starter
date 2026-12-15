@@ -1,5 +1,8 @@
 # Deployment and environments
 
+M1 includes [local PostgreSQL via Compose](../../README.md#локальный-postgresql) in the repository root.
+The backend runs on the host. The full environment below is planned for later stages.
+
 > AI Revenue Recovery | v0.1 | Проект для согласования | 15.12.2026
 
 

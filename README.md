@@ -3,7 +3,7 @@
 > AI Revenue Recovery | v0.1 | Проект для согласования | 15.12.2026
 
 
-Цель: выявлять оказанные B2B-услуги, по которым выставлено меньше, чем следует из подтверждённых договорных условий. Репозиторий содержит документацию, синтетические данные и первую реализацию пакетного backend. Интеграционная проверка PostgreSQL ещё требуется.
+Цель: выявлять оказанные B2B-услуги, по которым выставлено меньше, чем следует из подтверждённых договорных условий. Репозиторий содержит документацию, синтетические данные и первую реализацию пакетного backend. Интеграционный тест прошёл на PostgreSQL 17.12 и JDK 21.
 
 ## Реализация MVP
 
@@ -19,6 +19,38 @@
 3. Изучить [правила](docs/02-business/04-rules.md), [HLD](docs/03-architecture/01-hld.md), [модель](docs/03-architecture/03-data-model.md), [контракт CSV](contracts/csv-contract.md).
 4. Передать агенту [задание](agent/IMPLEMENTATION_TASK.md). Начинать с детерминированного вертикального среза, а не с LLM.
 5. Проверить синтетические данные: `python3 scripts/verify_fixtures.py`. Это независимая проверка примеров, не тест реализации Java.
+
+## Локальный PostgreSQL
+
+Из корня проекта с запущенным Docker и Compose v2 или новее. Только для синтетики.
+При первом запуске создайте локальный `.env` со случайными паролями. Команда сохраняет существующий файл.
+
+```sh
+if [ ! -e .env ]; then
+  (umask 077 && sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(openssl rand -hex 24)/" \
+    -e "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env.example > .env)
+fi
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Для существующего `.env` задайте разные непустые `POSTGRES_PASSWORD` (администратор) и `DB_PASSWORD` (приложение).
+PostgreSQL 17 доступен на `127.0.0.1:5432`. При занятом порте измените `DB_PORT` в `.env`.
+На пустом томе создаются роль `app` без прав суперпользователя и две базы — `revenue_recovery` и `recovery_test`.
+Схему создаёт Flyway при запуске backend и интеграционного теста.
+
+Для [backend](backend/README.md) в текущем терминале загрузите созданный выше файл и задайте JDBC URL.
+
+```sh
+. ./.env
+export DB_USER DB_PASSWORD
+export DB_URL="jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}"
+export RR_TEST_DB_URL="jdbc:postgresql://${DB_HOST}:${DB_PORT}/recovery_test"
+(cd backend && ./mvnw clean verify)
+```
+
+`docker compose down` останавливает сервис и сохраняет том `pgdata`. Изменение паролей или имён в `.env` не переинициализирует существующий том.
+Для независимой проверки выполните `./scripts/test_postgres.sh`. Скрипт создаёт отдельный Compose-проект, проверяет обе базы и сохранность данных при пересоздании контейнера, затем удаляет свои ресурсы.
 
 ## Навигация
 - `docs/01-project` — управление, объём, ценность, roadmap, backlog, риски, решения.

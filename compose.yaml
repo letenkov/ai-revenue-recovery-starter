@@ -1,0 +1,26 @@
+services:
+  postgres:
+    build: ./infra/postgres
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DB_USER: ${DB_USER:-app}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      DB_NAME: ${DB_NAME:-revenue_recovery}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          export PGPASSWORD="$$DB_PASSWORD" PGUSER="$$DB_USER" PGHOST=127.0.0.1;
+          psql -X -d "$$DB_NAME" -c 'SELECT 1' &&
+          psql -X -d recovery_test -c 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  pgdata:
