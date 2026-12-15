@@ -62,6 +62,64 @@ class PostgresTest {
         Files.write(dir.resolve(MANIFEST), JSON.writeValueAsBytes(manifest));
     }
 
+    @Test void runtimeCannotAdministerAuditOrSchema() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"));
+             var c = context.getBean(DataSource.class).getConnection();
+             var statement = c.createStatement();
+             var rows = statement.executeQuery("""
+                     select pg_has_role('rr_runtime','USAGE') and not pg_has_role('rr_migrator','MEMBER')
+                        and not (rolsuper or rolcreaterole or rolcreatedb or rolbypassrls)
+                        and not has_schema_privilege('public','CREATE')
+                        and not has_table_privilege('flyway_schema_history','INSERT,UPDATE,DELETE,TRUNCATE')
+                        and has_table_privilege('audit_event','INSERT')
+                        and not has_table_privilege('audit_event','UPDATE,DELETE,TRUNCATE,TRIGGER')
+                        and not has_any_column_privilege('audit_event','UPDATE')
+                     from pg_roles where rolname=current_user
+                     """)) {
+            assertTrue(rows.next());
+            assertTrue(rows.getBoolean(1), "Check runtime grants and ownership");
+        }
+    }
+
+    @Test void auditRejectsRowChangesAndAcceptsNewEvents() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "admin", ADMIN));
+            var controller = new RecoveryService(db, new Identity(tenant, "controller", CONTROLLER));
+            writeBatch(Snapshot.load(CoreTest.ROOT, "DEMO"), "audit");
+            UUID job = admin.importBatch(dir);
+            String imported = """
+                    select to_jsonb(a)::text from audit_event a
+                    where tenant=? and actor='admin' and action='IMPORT' and resource='audit'
+                    """;
+            String original = scalar(db, imported);
+            assertTrue(original.contains(job.toString()));
+
+            for (String sql : java.util.List.of(
+                    "update audit_event set actor='changed' where tenant=?",
+                    "delete from audit_event where tenant=?")) {
+                try (var c = db.getConnection(); var statement = c.prepareStatement(sql)) {
+                    c.setAutoCommit(false);
+                    try {
+                        statement.setString(1, tenant);
+                        SQLException error = assertThrows(SQLException.class, statement::executeUpdate);
+                        assertEquals("42501", error.getSQLState(), error::getMessage);
+                    } finally {
+                        c.rollback();
+                    }
+                }
+                assertEquals(original, scalar(db, imported));
+            }
+
+            controller.inspect("audit", "C-A", "C-A-V1");
+            assertEquals(original, scalar(db, imported));
+            assertEquals("IMPORT,INSPECT", scalar(db,
+                    "select string_agg(action, ',' order by id) from audit_event where tenant=?"));
+        }
+    }
+
     @Test void foreignSnapshotIsUnavailableForReadsAndWrites() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
