@@ -63,30 +63,37 @@ final class Reports {
     Card export(String findingId, String revisionId) throws Exception {
         UUID id = FindingReader.uuid(findingId), revision = FindingReader.uuid(revisionId);
         return store.transaction(c -> {
-            try (var s = store.prepare(c, """
-                    select x.contract_id,x.period,x.snapshot_id,b.digest,x.input_hash,x.rule_code,x.rule_version,
-                           x.reason,x.accepted,x.expected,x.invoiced,x.gap,x.evidence
-                    from finding f join calculation x on x.tenant=f.tenant and x.contract_id=f.contract_id
-                        and x.period=f.period and x.rule_code=f.rule_code
-                    join snapshot b on b.tenant=x.tenant and b.id=x.snapshot_id
-                    where f.tenant=? and f.id=? and x.id=? and x.outcome='CANDIDATE'
-                    """, id, revision); var rows = s.executeQuery()) {
-                require(rows.next(), "NOT_FOUND");
-                var evidence = JSON.readValue(rows.getString(13), Evidence.class);
-                require(evidence.snapshot().equals(rows.getString(3))
-                        && evidence.manifestHash().equals(rows.getString(4)), "SNAPSHOT_HASH");
-                require(ReconciliationEngine.VERSION.equals(rows.getString(7))
-                        && ReconciliationEngine.RULE.equals(rows.getString(6)), "UNKNOWN_RULE");
-                var card = new Card(id, revision, rows.getString(1), rows.getString(2), rows.getString(3),
-                        rows.getString(4), rows.getString(5), rows.getString(6), rows.getString(7), rows.getString(8),
-                        "expected = HALF_UP(base_fee + max(0, accepted - included_qty) * overage_price, 2); potential = expected - invoiced",
-                        rows.getLong(9), money(rows, 10), money(rows, 11), money(rows, 12), "RUB",
-                        fragments(c, revision, evidence),
-                        "Синтетика. Суммы без НДС. Срез расчёта до решения контролёра и учёта поступлений.");
-                store.audit(c, "FINDING_EXPORT", revision.toString(), UUID.randomUUID());
-                return card;
-            }
+            var card = load(c, id, revision).card();
+            store.audit(c, "FINDING_EXPORT", revision.toString(), UUID.randomUUID());
+            return card;
         });
+    }
+
+    record Pinned(Card card, Evidence evidence) {}
+
+    Pinned load(Connection c, UUID id, UUID revision) throws Exception {
+        try (var s = store.prepare(c, """
+                select x.contract_id,x.period,x.snapshot_id,b.digest,x.input_hash,x.rule_code,x.rule_version,
+                       x.reason,x.accepted,x.expected,x.invoiced,x.gap,x.evidence
+                from finding f join calculation x on x.tenant=f.tenant and x.contract_id=f.contract_id
+                    and x.period=f.period and x.rule_code=f.rule_code
+                join snapshot b on b.tenant=x.tenant and b.id=x.snapshot_id
+                where f.tenant=? and f.id=? and x.id=? and x.outcome='CANDIDATE'
+                """, id, revision); var rows = s.executeQuery()) {
+            require(rows.next(), "NOT_FOUND");
+            var evidence = JSON.readValue(rows.getString(13), Evidence.class);
+            require(evidence.snapshot().equals(rows.getString(3))
+                    && evidence.manifestHash().equals(rows.getString(4)), "SNAPSHOT_HASH");
+            require(ReconciliationEngine.VERSION.equals(rows.getString(7))
+                    && ReconciliationEngine.RULE.equals(rows.getString(6)), "UNKNOWN_RULE");
+            var card = new Card(id, revision, rows.getString(1), rows.getString(2), rows.getString(3),
+                    rows.getString(4), rows.getString(5), rows.getString(6), rows.getString(7), rows.getString(8),
+                    "expected = HALF_UP(base_fee + max(0, accepted - included_qty) * overage_price, 2); potential = expected - invoiced",
+                    rows.getLong(9), money(rows, 10), money(rows, 11), money(rows, 12), "RUB",
+                    fragments(c, revision, evidence),
+                    "Синтетика. Суммы без НДС. Срез расчёта до решения контролёра и учёта поступлений.");
+            return new Pinned(card, evidence);
+        }
     }
 
     // Read each CSV once, preserving the original logical record order and evidence IDs.
