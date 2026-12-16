@@ -106,13 +106,18 @@ final class JobWorker {
         var service = new RecoveryService(db, job.user());
         try {
             Snapshot.require(Snapshot.sha(job.payload()).equals(job.digest()), "HASH");
+            var investigations = new Investigations(db, job.user());
+            var result = job.kind() == Kind.INVESTIGATE
+                    ? investigations.run(job.id(), InvestigationLoop::fixture) : null;
             Snapshot batch = job.kind() == Kind.IMPORT ? JobRequest.unpack(job.payload(), job.user().tenant()) : null;
             service.transaction(c -> {
                 try (var limits = c.createStatement()) {
                     limits.execute("set local statement_timeout='60s'");
                     limits.execute("set local lock_timeout='10s'");
                 }
-                if (batch != null) {
+                if (result != null) {
+                    investigations.save(c, job.id(), result);
+                } else if (batch != null) {
                     service.persist(c, batch, job.id());
                 } else {
                     var run = JobRequest.run(job.payload());

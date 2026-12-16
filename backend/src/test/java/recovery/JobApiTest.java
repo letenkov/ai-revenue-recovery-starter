@@ -52,7 +52,7 @@ class JobApiTest {
         assertTrue(response.headers().firstValue("set-cookie").isEmpty());
         if (status == 401) assertEquals("Bearer", response.headers().firstValue("www-authenticate").orElseThrow());
         var data = JSON.readTree(response.body());
-        if (status == 200 && !path.startsWith("jobs/")) return data;
+        if (status == 200 && (!path.startsWith("jobs/") || path.endsWith("/investigation"))) return data;
         assertEquals(3, data.size());
         UUID.fromString(data.get("correlationId").asText());
         if (status != 200) {
@@ -206,6 +206,21 @@ class JobApiTest {
         assertEquals("117500.00", item.get("potential").asText());
         assertEquals(0, item.get("rowVersion").longValue());
         String card = "findings/" + item.get("id").asText();
+        var start = card + "/investigations";
+        for (String token : List.of(admin, auditor, reviewer)) post(start, token, "agent", new byte[0], 403);
+        post(start, analyst, null, new byte[0], 422);
+        post(start, analyst, "agent", "{\"tenant\":\"outside\"}".getBytes(), 422);
+        var job = post(start, analyst, "agent", new byte[0], 202).get("id").asText();
+        awaitJob(job, analyst, "SUCCEEDED");
+        assertEquals(job, post(start, analyst, "agent", new byte[0], 202).get("id").asText());
+        var result = "jobs/" + job + "/investigation";
+        var report = get(result, auth, 200);
+        assertEquals("SUPPORTED", report.at("/conclusion/status").asText());
+        assertEquals(item.get("revisionId"), report.get("revisionId"));
+        assertEquals(report, get(result, "Bearer " + auditor, 200));
+        get(result, "Bearer " + reviewer, 403);
+        get(result, "Bearer " + admin, 403);
+        totals(analyst, "117500.00", "0.00", "0.00", 7);
         assertEquals(item, get(card, "Bearer " + reviewer, 200));
         get(card, "Bearer " + foreign, 404);
         get(card, "Bearer " + admin, 403);

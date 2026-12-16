@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 python3 scripts/verify_fixtures.py
+cmp prompts/investigate.md backend/src/main/resources/investigate.md
 project="rr-m1-$(openssl rand -hex 6)"
 export DB_PORT=0 DB_USER=app DB_NAME=revenue_recovery
 DB_PASSWORD=$(openssl rand -hex 24)
@@ -58,7 +59,7 @@ for db in recovery_test revenue_recovery; do
   compose exec -T postgres psql -X -U app -d "$db" < scripts/check_audit_permissions.sql
   versions=$(compose exec -T postgres psql -XAt -U rr_migrator -d "$db" -c \
     "select string_agg(version, ',' order by installed_rank) from flyway_schema_history where success")
-  test "$versions" = "1,2,3,4,5,6"
+  test "$versions" = "1,2,3,4,5,6,7"
 done
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U app -d revenue_recovery <<'SQL'
 do $$

@@ -35,6 +35,8 @@ class LocalApi {
     private static final String FINDINGS = "/api/v1/findings";
     private static final String CARD = FINDINGS + "/{findingId}";
     private static final String RECOVERIES = CARD + "/recoveries";
+    private static final String INVESTIGATE = CARD + "/investigations";
+    private static final String RESULT = "/api/v1/jobs/{jobId}/investigation";
     private static final String REVIEW = CARD + "/review";
     private static final String EVIDENCE = "/api/v1/evidence/{evidenceId}";
     private static final String APPROVAL = "/api/v1/contract-terms/{termId}/approval";
@@ -42,9 +44,10 @@ class LocalApi {
 
     LocalApi(DataSource db) throws SQLException {
         Application.requireRuntime(db);
-        // Fail before accepting HTTP traffic when the local database still needs V6.
+        // Fail before accepting HTTP traffic when the local database still needs V7.
         try (var c = db.getConnection(); var query = c.createStatement()) {
             query.execute("select id from api_job where false");
+            query.execute("select job_id from investigation_result where false");
             query.execute("select id from term_draft where false");
             query.execute("select revision_id from finding_review where false");
             query.execute("select allocation_id from recovery_allocation where false");
@@ -98,12 +101,13 @@ class LocalApi {
                 .requestCache(c -> c.disable())
                 .headers(h -> h.contentSecurityPolicy(c -> c.policyDirectives(
                         "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'")))
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", APPROVAL, REVIEW, RECOVERIES))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", INVESTIGATE, APPROVAL, REVIEW, RECOVERIES))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, "/index.html", "/app.js", "/app.css").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/runs", INVESTIGATE).hasRole("ANALYST")
+                        .requestMatchers(HttpMethod.GET, RESULT).hasAnyRole("ANALYST", "AUDITOR")
                         .requestMatchers(HttpMethod.GET, APPROVAL).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW, RECOVERIES).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE, DASHBOARD)
@@ -183,7 +187,7 @@ class LocalApi {
         return switch (code) {
             case "IDEMPOTENCY_CONFLICT" -> ResponseEntity.status(409).body(new Problem("CONFLICT", "Key already used"));
             case "RECOVERY_CONFLICT", "RECONCILIATION_REQUIRED", "NOT_CONFIRMED",
-                    "STALE_VERSION", "ALREADY_APPROVED", "ALREADY_REVIEWED" -> ResponseEntity.status(409).body(new Problem("CONFLICT", code));
+                    "NOT_CANDIDATE", "STALE_VERSION", "ALREADY_APPROVED", "ALREADY_REVIEWED" -> ResponseEntity.status(409).body(new Problem("CONFLICT", code));
             case "NOT_FOUND" -> ResponseEntity.status(404).body(new Problem(code, "Resource not found"));
             default -> ResponseEntity.status(422).body(new Problem("VALIDATION_ERROR", code));
         };
@@ -236,6 +240,21 @@ class LocalApi {
             @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
         Snapshot.require(request.getParameterMap().isEmpty(), "QUERY");
         return new FindingReader(db, principal.getAttribute("identity")).evidence(evidenceId);
+    }
+
+    @PostMapping(INVESTIGATE)
+    ResponseEntity<RecoveryService.Job> investigate(@PathVariable String findingId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        Snapshot.require(request.getParameterMap().isEmpty() && request.getInputStream().read() == -1, "INVESTIGATION_REQUEST");
+        var service = new RecoveryService(db, principal.getAttribute("identity"));
+        return ResponseEntity.accepted().body(service.submit(JobRequest.Kind.INVESTIGATE, key(request),
+                FindingReader.uuid(findingId).toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @GetMapping(RESULT)
+    Investigations.Report investigation(@PathVariable String jobId,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        return new Investigations(db, principal.getAttribute("identity")).read(FindingReader.uuid(jobId));
     }
 
     @GetMapping("/api/v1/jobs/{jobId}")
