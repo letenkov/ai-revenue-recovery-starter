@@ -10,6 +10,7 @@ import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.nio.file.*;
 import java.sql.*;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -123,6 +124,131 @@ class PostgresTest {
                     select count(distinct action) from audit_event where tenant=? and actor='observer'
                     and action in ('FINDING_LIST','FINDING_READ','EVIDENCE_READ')
                     """));
+        }
+    }
+
+    @Test void investigationToolsPinOneUnreviewedCaseAndRejectOutOfScopeCalls() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "tools");
+            var admin = new RecoveryService(db, new Identity(tenant, "loader", ADMIN));
+            admin.importBatch(dir);
+            var reviewer = new Identity(tenant, "reviewer", CONTROLLER);
+            var controller = new RecoveryService(db, reviewer);
+            String quote = batch.text("contracts/C-A.md");
+            for (String id : java.util.List.of("C-A", "C-E"))
+                controller.approve("tools", id, id + "-V1", batch.text("contracts/" + id + ".md"), "checked");
+            var user = new Identity(tenant, "reader", ANALYST);
+            var analyst = new RecoveryService(db, user);
+            analyst.reconcile("tools");
+            var reader = new FindingReader(db, user);
+            var list = reader.list("2026-11").items();
+            var a = list.getLast();
+            var e = list.getFirst();
+            assertEquals("C-A", a.contractId());
+            for (var role : java.util.List.of(ADMIN, CONTROLLER, AUDITOR))
+                assertThrows(SecurityException.class, () -> InvestigationData.open(db,
+                        new Identity(tenant, "reader", role), a.id(), a.revisionId()));
+            var foreign = new Identity("other-" + tenant, "reader", ANALYST);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class,
+                    () -> InvestigationData.open(db, foreign, a.id(), a.revisionId())).code);
+            assertThrows(Csv.Invalid.class, () -> InvestigationData.open(db, user, a.id(), e.revisionId()));
+            var data = InvestigationData.open(db, user, a.id(), a.revisionId());
+            var session = new InvestigationTools(data, System::nanoTime);
+            var denied = InvestigationTools.Error.DENIED;
+            var finding = JSON.writeValueAsBytes(Map.of("findingId", a.id()));
+            assertEquals(denied, session.call("approveTerm", finding).error());
+            assertEquals(denied, session.call("getFinding", JSON.writeValueAsBytes(Map.of("findingId", e.id()))).error());
+            assertEquals(denied, session.call("getEvidence", JSON.writeValueAsBytes(
+                    Map.of("evidenceId", e.evidenceIds().getFirst()))).error());
+            assertEquals(denied, session.call("listInvoices", JSON.writeValueAsBytes(
+                    Map.of("contractId","C-E","period","2026-11"))).error());
+            assertEquals(denied, session.call("getCoverage", JSON.writeValueAsBytes(
+                    Map.of("contractId","C-A","period","2026-12"))).error());
+            assertEquals(denied, session.call("getFinding", JSON.writeValueAsBytes(
+                    Map.of("findingId",a.id(),"tenant",tenant))).error());
+            assertEquals(InvestigationTools.Error.INVALID_ARGUMENTS, session.call("getFinding", new byte[4097]).error());
+            assertEquals(InvestigationTools.Error.INVALID_ARGUMENTS,
+                    session.call("getFinding", "{\"a\":1,\"a\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8)).error());
+            assertEquals(InvestigationTools.Error.CALL_LIMIT, session.call("getFinding", finding).error());
+            assertEquals(8, session.traces().size());
+            assertEquals("0", scalar(db,"select count(*) from finding_review where tenant=?"));
+            assertEquals("0", scalar(db,"select count(*) from recovery_allocation where tenant=?"));
+
+            var results = InvestigationProbe.run(db, user, a.id().toString(), a.revisionId().toString());
+            assertEquals(8, results.size());
+            assertTrue(results.values().stream().allMatch(reply -> reply.error() == null));
+            assertEquals(a, reader.get(a.id().toString()));
+            assertEquals("8", scalar(db, """
+                    select count(*) from audit_event where tenant=? and action='INVESTIGATION_TOOL'
+                    and length(resource::jsonb->'trace'->>'argumentsHash')=64
+                    and length(resource::jsonb->'trace'->>'resultHash')=64
+                    and resource not like '%P-A%' and resource not like '%150000.00%'
+                    """));
+            var pinned = new InvestigationTools(data, System::nanoTime);
+            CoreTest.change(batch.files(), "service_events.csv",
+                    decode(batch.files().get("service_events.csv")).replace("147", "148"));
+            writeBatch(batch, "later");
+            admin.importBatch(dir);
+            controller.approve("later","C-A","C-A-V1",quote,"verified");
+            analyst.reconcile("later");
+            var current = reader.get(a.id().toString());
+            assertEquals("120000.00", current.potential());
+            assertEquals("117500.00", pinned.call("getCalculation", finding).data().get("potential").asText());
+            assertThrows(Csv.Invalid.class, () -> InvestigationData.open(db, user, a.id(), a.revisionId()));
+            assertThrows(Csv.Invalid.class, () -> InvestigationData.open(db, user, e.id(), e.revisionId()));
+            new FindingReview(FindingReview.Decision.REJECT, current.rowVersion(), new BigDecimal("0.00"),
+                    "manual").apply(db, reviewer, a.id().toString());
+            assertEquals("NOT_CANDIDATE", assertThrows(Csv.Invalid.class,
+                    () -> InvestigationData.open(db, user, current.id(), current.revisionId())).code);
+        }
+    }
+
+    @Test void toolPagesEvidenceAndBudgetsAreBounded() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            var events = new StringBuilder(decode(batch.files().get("service_events.csv")).stripTrailing());
+            for (int i = 0; i < 100; i++) events.append("\nextra-").append(i).append(",C-A,2026-11,1,CANCELLED");
+            CoreTest.change(batch.files(),"service_events.csv", events.toString());
+            String quote = "С".repeat(700);
+            CoreTest.change(batch.files(),"contracts/C-A.md",quote);
+            writeBatch(batch,"pages");
+            new RecoveryService(db,new Identity(tenant,"loader",ADMIN)).importBatch(dir);
+            new RecoveryService(db,new Identity(tenant,"review",CONTROLLER))
+                    .approve("pages","C-A","C-A-V1",quote,"verified");
+            var user = new Identity(tenant,"reader",ANALYST);
+            new RecoveryService(db,user).reconcile("pages");
+            var a = new FindingReader(db,user).list("2026-11").items().getFirst();
+            var data = InvestigationData.open(db,user,a.id(),a.revisionId());
+            var session = new InvestigationTools(data, System::nanoTime);
+            var args = JSON.createObjectNode().put("contractId","C-A").put("period","2026-11");
+            var first = session.call("listServiceEvents",JSON.writeValueAsBytes(args)).data();
+            assertEquals(100,first.get("items").size());
+            assertEquals(101,first.get("totalRows").asInt());
+            assertEquals(147,first.get("acceptedQuantity").asInt());
+            args.set("cursor",first.get("nextCursor"));
+            var next = JSON.writeValueAsBytes(args);
+            assertEquals(InvestigationTools.Error.INVALID_CURSOR,session.call("listInvoices",next).error());
+            var other = new InvestigationTools(data, System::nanoTime);
+            assertEquals(InvestigationTools.Error.INVALID_CURSOR,other.call("listServiceEvents",next).error());
+            var second = session.call("listServiceEvents",next).data();
+            assertTrue(second.get("nextCursor").isNull());
+            assertEquals(1,second.get("items").size());
+            assertEquals("extra-99",second.at("/items/0/event_id").asText());
+            var span = session.call("getEvidence",JSON.writeValueAsBytes(Map.of("evidenceId",data.termEvidence))).data();
+            assertTrue(span.get("truncated").asBoolean());
+            assertEquals(512,span.get("excerpt").asText().length());
+            var clock = new java.util.concurrent.atomic.AtomicLong();
+            var timed = new InvestigationTools(data,clock::get);
+            clock.set(TimeUnit.SECONDS.toNanos(60));
+            assertEquals(InvestigationTools.Error.TIME_LIMIT,timed.call("listServiceEvents",next).error());
+            var slow = new InvestigationTools(data,() -> clock.getAndAdd(TimeUnit.SECONDS.toNanos(5)));
+            assertEquals(InvestigationTools.Error.TIME_LIMIT,slow.call("getFinding",
+                    JSON.writeValueAsBytes(Map.of("findingId",a.id()))).error());
         }
     }
 

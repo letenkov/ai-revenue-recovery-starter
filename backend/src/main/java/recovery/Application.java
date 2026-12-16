@@ -49,14 +49,18 @@ public class Application {
             }
             boolean exporting = args.length == 3 && args[0].equals("export");
             boolean extracting = args.length == 4 && args[0].equals("extract");
-            String[] options = exporting || extracting
+            boolean probing = args.length == 3 && args[0].equals("tools");
+            String[] options = exporting || extracting || probing
                     ? new String[]{"--spring.flyway.enabled=false", "--logging.level.root=OFF", "--spring.main.banner-mode=off"}
                     : new String[]{"--spring.flyway.enabled=false"};
             try (var context = SpringApplication.run(Application.class, options)) {
                 var db = context.getBean(DataSource.class);
                 requireRuntime(db);
                 var service = new RecoveryService(db, identity);
-                if (extracting) {
+                if (probing) {
+                    var results = InvestigationProbe.run(db, identity, args[1], args[2]);
+                    System.out.println(Snapshot.JSON.writeValueAsString(results));
+                } else if (extracting) {
                     System.out.println(Snapshot.JSON.writeValueAsString(service.extract(args[1], args[2], args[3])));
                 } else if (exporting) {
                     var report = new Reports(db, identity).export(args[1], args[2]);

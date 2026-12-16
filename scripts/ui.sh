@@ -84,8 +84,14 @@ case "${1:-up}" in
       'Ежемесячная стоимость 150000.00 RUB включает 100 принятых заявок. Каждая принятая заявка сверх лимита оплачивается по 2500.00 RUB.' \
       'Синтетический пример C-A для демонстрации интерфейса'
     demo_cli ANALYST run DEMO-2026-11 ;;
+  demo-more)
+    python3 scripts/demo_more.py docker compose --env-file .rr-local/demo.env \
+      -p "${RR_UI_PROJECT:-rr-local-ui}" -f compose.yaml -f compose.ui.yaml ;;
+  tools)
+    compose exec -T -e RR_TENANT=DEMO -e RR_ACTOR=demo-analyst -e RR_ROLE=ANALYST \
+      web java -jar /app.jar "$@" ;;
   inspect|draft|extract)
     compose exec -T -e RR_TENANT=DEMO -e RR_ACTOR=demo-controller -e RR_ROLE=CONTROLLER \
       -e LOGGING_LEVEL_ROOT=OFF web java -jar /app.jar "$@" ;;
-  *) echo "Usage: $0 up|down|demo|inspect ...|draft ...|extract ..." >&2; exit 2 ;;
+  *) echo "Usage: $0 up|down|demo|demo-more|inspect ...|draft ...|extract ...|tools findingId revisionId" >&2; exit 2 ;;
 esac
