@@ -88,7 +88,7 @@ class JobApiTest {
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response.body());
         var data = JSON.readTree(response.body());
-        if (expected == 200 && path.endsWith("/review")) {
+        if (expected == 200 && (path.endsWith("/review") || path.endsWith("/recoveries"))) {
             assertEquals(9, data.size());
             return data;
         }
@@ -261,6 +261,58 @@ class JobApiTest {
         post(path, reviewer, null, reviewBody(version + 1, "1.00"), 409);
     }
 
+    private static byte[] allocation(String payment, String allocation, String amount, long version) throws Exception {
+        return JSON.writeValueAsBytes(Map.of("paymentId", payment, "allocationId", allocation,
+                "amount", amount, "expectedVersion", version, "reason", "Verified supplementary invoice"));
+    }
+
+    private void exerciseRecoveries(Map<String,byte[]> files, JsonNode old, String controller, String admin,
+                                    String analyst, String auditor, String foreign) throws Exception {
+        String card = "findings/" + old.get("id").asText();
+        String path = card + "/recoveries";
+        var before = get(card, "Bearer " + controller, 200);
+        long version = before.get("rowVersion").longValue();
+        byte[] first = allocation("extra-1", "part-1", "60000.00", version);
+        post(path, null, "one", first, 401);
+        for (String token : List.of(admin, analyst, auditor)) post(path, token, "one", first, 403);
+        post(path, foreign, "one", first, 404);
+        post(path, controller, null, first, 422);
+        post(path, controller, "one", first, 404);
+        post(path, controller, "base", allocation("P-A", "base", "1.00", version), 422);
+
+        CoreTest.change(files, "invoices.csv", decode(files.get("invoices.csv")).stripTrailing()
+                + "\nI-extra,C-A,2026-11,100000.01,ACTIVE\n");
+        CoreTest.change(files, "payments.csv", decode(files.get("payments.csv")).stripTrailing()
+                + "\nextra-1,I-extra,60000.00,2026-12-15\nextra-2,I-extra,40000.01,2026-12-15"
+                + "\nwrong,I-B,20.00,2026-12-15\nfuture,I-extra,10.00,2026-12-16\n");
+        var manifest = (ObjectNode) JSON.readTree(files.get(MANIFEST));
+        files.put(MANIFEST, JSON.writeValueAsBytes(manifest.put("snapshot_id", "receipts")));
+        var job = post("imports", admin, "receipts", multipart(files), 202);
+        awaitJob(job.get("id").asText(), admin, "SUCCEEDED");
+
+        for (String payment : List.of("wrong", "future", "P-A"))
+            post(path, controller, payment, allocation(payment, payment, "1.00", version), 422);
+        post(path, controller, "over", allocation("extra-1", "over", "60000.01", version), 422);
+        assertEquals(before, get(card, "Bearer " + controller, 200));
+        var partial = post(path, controller, "one", first, 200);
+        assertEquals("PARTIALLY_RECOVERED", partial.get("status").asText());
+        assertEquals(version + 1, partial.get("rowVersion").asLong());
+        assertEquals(partial, post(path, controller, "one", first, 200));
+        post(path, controller, "one", allocation("extra-1", "part-1", "1.00", version), 409);
+        post(path, controller, "stale", first, 409);
+        post(path, controller, "dup", allocation("extra-2", "part-1", "1.00", version + 1), 409);
+        post(path, controller, "reuse", allocation("extra-1", "again", "0.01", version + 1), 422);
+        post(path, controller, "limit", allocation("extra-2", "part-2", "40000.02", version + 1), 422);
+        var full = post(path, controller, "two", allocation("extra-2", "part-2", "40000.01", version + 1), 200);
+        assertEquals("RECOVERED", full.get("status").asText());
+        assertEquals(version + 2, full.get("rowVersion").asLong());
+        for (String field : List.of("id", "revisionId", "evidenceIds", "potential"))
+            assertEquals(before.get(field), full.get(field));
+        assertEquals(partial, post(path, controller, "one", first, 200));
+        assertEquals(full, get(card, "Bearer " + auditor, 200));
+        assertEquals(full, get(NOVEMBER, "Bearer " + analyst, 200).get("items").get(0));
+    }
+
     private void checkRevision(JsonNode old, String analyst) throws Exception {
         String auth = "Bearer " + analyst;
         var current = get("findings/" + old.get("id").asText(), auth, 200);
@@ -407,6 +459,7 @@ class JobApiTest {
             exerciseDocuments(db, files, admin, reviewer, foreign, old);
             checkRevision(old, analyst);
             exerciseReview(old, reviewer, analyst, auditor, admin, foreign);
+            exerciseRecoveries(files, old, reviewer, admin, analyst, auditor, foreign);
             try (var c = db.getConnection(); var query = c.prepareStatement("""
                     select distinct actor from audit_event where tenant=?
                     and correlation_id=? and action='JOB_READ' order by actor

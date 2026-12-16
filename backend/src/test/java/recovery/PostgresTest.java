@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.nio.file.*;
 import java.sql.*;
 import java.util.UUID;
@@ -473,6 +474,122 @@ class PostgresTest {
                 Thread.sleep(20);
             }
             fail("Two PostgreSQL sessions did not queue on the tenant/month lock");
+        }
+    }
+
+    @Test void paymentSourceMustBeUnambiguousWithinTenant() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "loader", ADMIN));
+            var analyst = new RecoveryService(db, new Identity(tenant, "runner", ANALYST));
+            var user = new Identity(tenant, "controller", CONTROLLER);
+            var controller = new RecoveryService(db, user);
+            var reader = new FindingReader(db, user);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "start");
+            admin.importBatch(dir);
+            controller.approve("start", "C-A", "C-A-V1", decode(batch.files().get("contracts/C-A.md")), "test");
+            analyst.reconcile("start");
+            String id = reader.list("2026-11").items().getFirst().id().toString();
+            var card = new FindingReview(FindingReview.Decision.CONFIRM, 0,
+                    new BigDecimal("100.00"), "verified").apply(db, user, id);
+            var request = new PaymentRecovery("extra", "one", new BigDecimal("100.00"), 1, "checked");
+            String payments = decode(batch.files().get("payments.csv")).stripTrailing()
+                    + "\nextra,I-A,100.00,2026-12-15\n";
+            CoreTest.change(batch.files(), "payments.csv", payments);
+            String other = "other-" + tenant;
+            writeBatch(batch, "foreign", other);
+            new RecoveryService(db, new Identity(other, "loader", ADMIN)).importBatch(dir);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class, () -> request.apply(db, user, id, "key")).code);
+            writeBatch(batch, "v1");
+            admin.importBatch(dir);
+            CoreTest.change(batch.files(), "payments.csv", payments.replace("extra,I-A,100.00", "extra,I-A,110.00"));
+            writeBatch(batch, "v2");
+            admin.importBatch(dir);
+            assertEquals("RECONCILIATION_REQUIRED", assertThrows(Csv.Invalid.class,
+                    () -> request.apply(db, user, id, "key")).code);
+            assertEquals(card, reader.get(id));
+            assertEquals("0", scalar(db, "select count(*) from recovery_allocation where tenant=?"));
+            assertEquals("0", scalar(db, "select count(*) from audit_event where tenant=? and action='RECOVERY_RECORDED'"));
+        }
+    }
+
+    @Test void parallelAllocationsAndRevisedConfirmationRespectCaseBalance() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "loader", ADMIN));
+            var analyst = new RecoveryService(db, new Identity(tenant, "runner", ANALYST));
+            var user = new Identity(tenant, "controller", CONTROLLER);
+            var controller = new RecoveryService(db, user);
+            var reader = new FindingReader(db, user);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            String quote = decode(batch.files().get("contracts/C-A.md"));
+            writeBatch(batch, "original");
+            admin.importBatch(dir);
+            controller.approve("original", "C-A", "C-A-V1", quote, "checked");
+            analyst.reconcile("original");
+            var item = reader.list("2026-11").items().getFirst();
+            String id = item.id().toString();
+            var early = new PaymentRecovery("extra", "too-soon", new BigDecimal("1.00"), 0, "test");
+            assertEquals("NOT_CONFIRMED", assertThrows(Csv.Invalid.class, () -> early.apply(db, user, id, "early")).code);
+            new FindingReview(FindingReview.Decision.CONFIRM, 0, new BigDecimal("100.00"), "verified").apply(db, user, id);
+
+            String payments = decode(batch.files().get("payments.csv")).stripTrailing()
+                    + "\nextra,I-A,150.00,2026-12-15\n";
+            CoreTest.change(batch.files(), "payments.csv", payments);
+            writeBatch(batch, "receipts");
+            admin.importBatch(dir);
+            var gate = new java.util.concurrent.CyclicBarrier(2);
+            var workers = Executors.newFixedThreadPool(2);
+            try {
+                var results = new java.util.ArrayList<Future<String>>();
+                for (String part : java.util.List.of("A", "B")) {
+                    results.add(workers.submit(() -> {
+                        var request = new PaymentRecovery("extra", part, new BigDecimal("60.00"), 1, "checked");
+                        gate.await(5, TimeUnit.SECONDS);
+                        try {
+                            return request.apply(db, user, id, part).status();
+                        } catch (Csv.Invalid e) {
+                            return e.code;
+                        }
+                    }));
+                }
+                assertEquals(java.util.Set.of("PARTIALLY_RECOVERED", "STALE_VERSION"), java.util.Set.of(
+                        results.get(0).get(10, TimeUnit.SECONDS), results.get(1).get(10, TimeUnit.SECONDS)));
+            } finally {
+                workers.shutdownNow();
+            }
+            var excess = new PaymentRecovery("extra", "excess", new BigDecimal("40.01"), 2, "checked");
+            assertEquals("CONFIRMED_LIMIT", assertThrows(Csv.Invalid.class,
+                    () -> excess.apply(db, user, id, "over")).code);
+            var rest = new PaymentRecovery("extra", "rest", new BigDecimal("40.00"), 2, "checked");
+            assertEquals("RECOVERED", rest.apply(db, user, id, "rest").status());
+            assertEquals("100.00", scalar(db, """
+                    select sum(a.amount) from recovery_allocation a join audit_event e
+                    on e.tenant=a.tenant and e.correlation_id=a.correlation_id
+                    where a.tenant=? and e.action='RECOVERY_RECORDED' and e.actor='controller'
+                    and e.resource=a.allocation_id and a.snapshot_id='receipts' and a.payment_row=4
+                    """));
+            assertEquals("2", scalar(db, "select count(*) from recovery_allocation where tenant=?"));
+            assertEquals("0", scalar(db, "select count(*) from recovery_allocation where tenant=?", "other-" + tenant));
+
+            writeBatch(batch, "updated");
+            admin.importBatch(dir);
+            controller.approve("updated", "C-A", "C-A-V1", quote, "checked");
+            analyst.reconcile("updated");
+            var updated = reader.get(id);
+            assertEquals("CANDIDATE", updated.status());
+            assertEquals(4, updated.rowVersion());
+            assertEquals("RECOVERED", rest.apply(db, user, id, "rest").status());
+            var lower = new FindingReview(FindingReview.Decision.CONFIRM, 4, new BigDecimal("99.99"), "review");
+            assertEquals("RECONCILIATION_REQUIRED", assertThrows(Csv.Invalid.class,
+                    () -> lower.apply(db, user, id)).code);
+            assertEquals(updated, reader.get(id));
+            var revised = new FindingReview(FindingReview.Decision.CONFIRM, 4, new BigDecimal("150.00"), "review");
+            assertEquals("PARTIALLY_RECOVERED", revised.apply(db, user, id).status());
+            assertEquals("2", scalar(db, "select count(*) from recovery_allocation where tenant=?"));
         }
     }
 
