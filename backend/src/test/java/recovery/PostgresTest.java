@@ -476,6 +476,76 @@ class PostgresTest {
         }
     }
 
+    @Test void concurrentReviewsCommitOnceAndStayWithTheirRevision() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "loader", ADMIN));
+            var analyst = new RecoveryService(db, new Identity(tenant, "runner", ANALYST));
+            var reader = new FindingReader(db, new Identity(tenant, "auditor", AUDITOR));
+            var user = new Identity(tenant, "controller", CONTROLLER);
+            var controller = new RecoveryService(db, user);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            String quote = decode(batch.files().get("contracts/C-A.md"));
+            writeBatch(batch, "first");
+            admin.importBatch(dir);
+            controller.approve("first", "C-A", "C-A-V1", quote, "test");
+            analyst.reconcile("first");
+            var item = reader.list("2026-11").items().getFirst();
+            String id = item.id().toString();
+            var review = new FindingReview(FindingReview.Decision.CONFIRM, item.rowVersion(),
+                    new java.math.BigDecimal("117500.00"), "Checked exact amount");
+            var gate = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<String> submit = () -> {
+                gate.await(5, TimeUnit.SECONDS);
+                try {
+                    return review.apply(db, user, id).status();
+                } catch (Csv.Invalid e) {
+                    return e.code;
+                }
+            };
+            var workers = Executors.newFixedThreadPool(2);
+            try {
+                var a = workers.submit(submit);
+                var b = workers.submit(submit);
+                assertEquals(java.util.Set.of("CONFIRMED", "STALE_VERSION"),
+                        java.util.Set.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)));
+            } finally {
+                workers.shutdownNow();
+            }
+            analyst.reconcile("first");
+            var decided = reader.get(id);
+            assertEquals(1, decided.rowVersion());
+            assertEquals("CONFIRMED", decided.status());
+            assertEquals("1", scalar(db, """
+                    select count(*) from finding_review r join audit_event a
+                    on a.tenant=r.tenant and a.correlation_id=r.correlation_id
+                    where r.tenant=? and r.actor='controller' and r.actor=a.actor and a.action='FINDING_CONFIRMED'
+                    and a.resource=r.revision_id::text and r.expected_version=0
+                    and r.confirmed_amount=117500.00 and r.reason='Checked exact amount'
+                    """));
+            CoreTest.change(batch.files(), "invoices.csv", decode(batch.files().get("invoices.csv"))
+                    .replace("I-A,C-A,2026-11,150000.00", "I-A,C-A,2026-11,200000.00"));
+            writeBatch(batch, "second");
+            admin.importBatch(dir);
+            controller.approve("second", "C-A", "C-A-V1", quote, "test");
+            analyst.reconcile("second");
+            var revised = reader.get(id);
+            assertEquals(2, revised.rowVersion());
+            assertEquals("CANDIDATE", revised.status());
+            assertEquals("67500.00", revised.potential());
+            assertNotEquals(item.revisionId(), revised.revisionId());
+            assertEquals(item.revisionId().toString(), scalar(db, "select revision_id from finding_review where tenant=?"));
+            assertEquals("STALE_VERSION", assertThrows(Csv.Invalid.class, () -> review.apply(db, user, id)).code);
+            var reject = new FindingReview(FindingReview.Decision.REJECT, revised.rowVersion(),
+                    new java.math.BigDecimal("0.00"), "Duplicate claim");
+            assertEquals("REJECTED", reject.apply(db, user, id).status());
+            assertEquals("REJECTED", reader.get(id).status());
+            assertEquals("1", scalar(db, "select count(*) from audit_event where tenant=? and action='FINDING_REJECTED'"));
+            assertEquals("2", scalar(db, "select count(*) from finding_review where tenant=?"));
+        }
+    }
+
     @Test void concurrentSnapshotsKeepBothRevisions() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {

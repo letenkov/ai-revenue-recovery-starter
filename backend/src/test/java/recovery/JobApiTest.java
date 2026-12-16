@@ -88,6 +88,10 @@ class JobApiTest {
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response.body());
         var data = JSON.readTree(response.body());
+        if (expected == 200 && path.endsWith("/review")) {
+            assertEquals(9, data.size());
+            return data;
+        }
         if (expected == 200) {
             assertEquals(2, data.size());
             assertEquals("APPROVED", data.path("status").asText());
@@ -218,6 +222,43 @@ class JobApiTest {
         assertTrue(sources.containsAll(List.of("contracts/C-A.md", "service_events.csv", "contracts.csv",
                 "coverage.csv", "invoices.csv")));
         return item;
+    }
+
+    private static byte[] reviewBody(long version, String amount) throws Exception {
+        return JSON.writeValueAsBytes(Map.of("decision", "CONFIRM", "expectedVersion", version,
+                "confirmedAmount", amount, "reason", "Synthetic invoice review"));
+    }
+
+    private void exerciseReview(JsonNode old, String reviewer, String analyst, String auditor,
+                                String admin, String foreign) throws Exception {
+        String card = "findings/" + old.get("id").asText();
+        String path = card + "/review";
+        String auth = "Bearer " + reviewer;
+        var before = get(card, auth, 200);
+        long version = before.get("rowVersion").longValue();
+        byte[] body = reviewBody(version, "100000.01");
+        post(path, null, null, body, 401);
+        for (String token : List.of(admin, auditor, analyst)) post(path, token, null, body, 403);
+        post(path, foreign, null, body, 404);
+        post("findings/" + UUID.randomUUID() + "/review", reviewer, null, body, 404);
+        post(path, reviewer, null, reviewBody(old.get("rowVersion").longValue(), "1.00"), 409);
+        for (String amount : List.of("117500.01", "-1.00", "1.000", "1", "1e2"))
+            post(path, reviewer, null, reviewBody(version, amount), 422);
+        var invalid = (ObjectNode) JSON.readTree(body);
+        post(path, reviewer, null, JSON.writeValueAsBytes(invalid.put("tenant", tenant)), 422);
+        invalid.remove("tenant");
+        post(path, reviewer, null, JSON.writeValueAsBytes(invalid.put("reason", "   ")), 422);
+        assertEquals(before, get(card, auth, 200));
+
+        var after = post(path, reviewer, null, body, 200);
+        assertEquals("CONFIRMED", after.get("status").asText());
+        assertEquals(version + 1, after.get("rowVersion").longValue());
+        for (String field : List.of("id", "revisionId", "evidenceIds", "potential"))
+            assertEquals(before.get(field), after.get(field));
+        assertEquals(after, get(card, "Bearer " + auditor, 200));
+        assertEquals(after, get(NOVEMBER, "Bearer " + analyst, 200).get("items").get(0));
+        post(path, reviewer, null, body, 409);
+        post(path, reviewer, null, reviewBody(version + 1, "1.00"), 409);
     }
 
     private void checkRevision(JsonNode old, String analyst) throws Exception {
@@ -365,6 +406,7 @@ class JobApiTest {
             var old = exerciseFindings(analyst, reviewer, auditor, admin, foreign, files);
             exerciseDocuments(db, files, admin, reviewer, foreign, old);
             checkRevision(old, analyst);
+            exerciseReview(old, reviewer, analyst, auditor, admin, foreign);
             try (var c = db.getConnection(); var query = c.prepareStatement("""
                     select distinct actor from audit_event where tenant=?
                     and correlation_id=? and action='JOB_READ' order by actor

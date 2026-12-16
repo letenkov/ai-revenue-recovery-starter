@@ -15,7 +15,12 @@ compose() {
 trap 'compose down -v --rmi local' EXIT
 compose up -d --build --wait --wait-timeout 90
 
-docker run --rm -i --network "${project}_default" \
+set --
+if [ -n "${RR_MAVEN_OFFLINE_REPO:-}" ]; then
+  test -d "$RR_MAVEN_OFFLINE_REPO" || { echo 'Missing Maven cache directory' >&2; exit 1; }
+  set -- -v "$RR_MAVEN_OFFLINE_REPO:/maven-cache:ro" -e RR_MAVEN_OFFLINE=1
+fi
+docker run --rm -i "$@" --network "${project}_default" \
   -v "$PWD/backend:/source:ro" -v "$PWD/fixtures:/work/fixtures:ro" -w /work/backend \
   -e DB_USER -e DB_PASSWORD -e MIGRATOR_PASSWORD \
   -e DB_URL=jdbc:postgresql://postgres:5432/revenue_recovery \
@@ -23,7 +28,11 @@ docker run --rm -i --network "${project}_default" \
   maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e \
   sh -es <<'JAVA'
 cp -R /source/src /source/.mvn /source/mvnw /source/pom.xml .
-SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw -B -ntp -V clean verify
+set --
+if [ "${RR_MAVEN_OFFLINE:-0}" = 1 ]; then
+  set -- -o -Dmaven.repo.local=/maven-cache
+fi
+SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw "$@" -B -ntp -V clean verify
 for suite in CoreTest PostgresTest JobApiTest ContractTextTest; do
   grep -E '^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0,' "target/surefire-reports/recovery.$suite.txt"
 done
@@ -49,7 +58,7 @@ for db in recovery_test revenue_recovery; do
   compose exec -T postgres psql -X -U app -d "$db" < scripts/check_audit_permissions.sql
   versions=$(compose exec -T postgres psql -XAt -U rr_migrator -d "$db" -c \
     "select string_agg(version, ',' order by installed_rank) from flyway_schema_history where success")
-  test "$versions" = "1,2,3,4"
+  test "$versions" = "1,2,3,4,5"
 done
 compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U app -d revenue_recovery <<'SQL'
 do $$
