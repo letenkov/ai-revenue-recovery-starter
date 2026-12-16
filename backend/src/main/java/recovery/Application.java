@@ -48,14 +48,17 @@ public class Application {
                 return;
             }
             boolean exporting = args.length == 3 && args[0].equals("export");
-            String[] options = exporting
+            boolean extracting = args.length == 4 && args[0].equals("extract");
+            String[] options = exporting || extracting
                     ? new String[]{"--spring.flyway.enabled=false", "--logging.level.root=OFF", "--spring.main.banner-mode=off"}
                     : new String[]{"--spring.flyway.enabled=false"};
             try (var context = SpringApplication.run(Application.class, options)) {
                 var db = context.getBean(DataSource.class);
                 requireRuntime(db);
                 var service = new RecoveryService(db, identity);
-                if (exporting) {
+                if (extracting) {
+                    System.out.println(Snapshot.JSON.writeValueAsString(service.extract(args[1], args[2], args[3])));
+                } else if (exporting) {
                     var report = new Reports(db, identity).export(args[1], args[2]);
                     System.out.println(Snapshot.JSON.writeValueAsString(report));
                 } else if (args.length == 2 && args[0].equals("import")) {

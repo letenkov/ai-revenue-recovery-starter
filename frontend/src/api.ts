@@ -33,9 +33,62 @@ export function amount(value: string) {
   return normalized
 }
 
-export function draft(text: string) {
+const reviewHints: Record<string, string> = {
+  VERSION_COVERAGE: 'Версия не покрывает месяц или есть пересечение версий.',
+  REGISTER_MISMATCH: 'Условия документа расходятся с реестром.',
+  SOURCE_MISMATCH: 'Не удалось проверить источник.',
+  INVALID_DATES: 'Проверьте даты действия тарифа.',
+  INVALID_VALUE: 'Проверьте числовые значения.',
+  UNSUPPORTED_OR_AMBIGUOUS: 'Текст неоднозначен или формат не поддерживается.',
+}
+
+export function extraction(text: string) {
   try {
     const data = JSON.parse(text)
+    if (data.model !== 'fixture-v1' || !data.proposal) return
+    const p = data.proposal
+    if (p.needs_review === true) {
+      const code = p.ambiguities?.[0]
+      return { warning: Object.hasOwn(reviewHints, code) ? reviewHints[code] : 'Нужна ручная проверка.' }
+    }
+    if (
+      p.needs_review === false &&
+      p.currency === 'RUB' &&
+      [p.base_fee, p.overage_price].every((v) => typeof v === 'string' && /^\d+\.\d{2}$/.test(v)) &&
+      Number.isSafeInteger(p.included_qty) &&
+      p.included_qty >= 0 &&
+      [
+        p.effective_from,
+        p.effective_to_exclusive,
+        data.snapshotId,
+        data.versionId,
+        data.contractId,
+        data.documentHash,
+      ].every((v) => typeof v === 'string' && v.length > 0) &&
+      Array.isArray(p.evidence) &&
+      p.evidence.length === 6 &&
+      p.ambiguities?.length === 0
+    ) {
+      const dates = p.evidence.find((e: { field: string }) => e.field === 'effective_from')
+      if (typeof dates?.quote !== 'string') return
+      return {
+        label: [data.snapshotId, data.contractId, data.versionId].join(' · '),
+        hash: data.documentHash as string,
+        dates: dates.quote as string,
+        terms:
+          money(p.base_fee) + ' за ' + p.included_qty + ' заявок, сверх лимита ' + money(p.overage_price),
+        draft: data.draft as unknown,
+      }
+    }
+  } catch {
+    // The operator may still be entering JSON.
+  }
+}
+
+export function draft(text: string) {
+  try {
+    const parsed = JSON.parse(text)
+    const data = 'proposal' in parsed || 'model' in parsed ? extraction(text)?.draft : parsed
     if (
       typeof data.termId === 'string' &&
       uuid.test(data.termId) &&
@@ -66,9 +119,11 @@ const errors: Record<number, string> = {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  detail?: string
+  constructor(status: number, message: string, detail?: string) {
     super(message)
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -94,6 +149,7 @@ export function client(token: string) {
         [errors[response.status] || 'Ошибка HTTP ' + response.status, data?.message, data?.correlationId]
           .filter(Boolean)
           .join(' · '),
+        data?.message,
       )
     if (!data) throw Error('Пустой ответ сервера.')
     return data
