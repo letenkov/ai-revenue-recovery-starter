@@ -30,24 +30,10 @@ cp -R compose.yaml compose.ui.yaml fixtures contracts "$work/"
 cp -R infra/postgres "$work/infra/"
 cp -R backend/src backend/.mvn backend/mvnw backend/pom.xml "$work/backend/"
 cp -R frontend/src frontend/test frontend/index.html frontend/package*.json frontend/tsconfig.json "$work/frontend/"
-cp scripts/ui.sh scripts/backup.mjs scripts/check_m2_restore.py scripts/check_audit_permissions.sql "$work/scripts/"
+cp scripts/ui.sh scripts/uat_receipts.py scripts/backup.mjs scripts/check_m2_restore.py scripts/check_audit_permissions.sql "$work/scripts/"
 cd "$work"
 ./scripts/ui.sh up
-python3 - .rr-local/demo.zip .rr-local/receipts.zip <<'PY'
-import hashlib, json, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as src:
-    manifest = json.loads(src.read("manifest.json"))
-    files = {name: src.read(name) for name in manifest["files"]}
-manifest["snapshot_id"] = "DEMO-2026-11-receipts"
-files["invoices.csv"] = files["invoices.csv"].rstrip(b"\r\n") + b"\r\nI-extra,C-A,2026-11,100000.01,ACTIVE\r\n"
-files["payments.csv"] = files["payments.csv"].rstrip(b"\r\n") + (
-    b"\r\nextra-1,I-extra,60000.00,2026-12-15\r\nextra-2,I-extra,40000.01,2026-12-15\r\n")
-manifest["files"] = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as dst:
-    dst.writestr("manifest.json", json.dumps(manifest))
-    for name, data in files.items():
-        dst.writestr(name, data)
-PY
+python3 scripts/uat_receipts.py
 (cd frontend && npm run test:browser)
 python3 scripts/check_m2_restore.py
 mv .rr-local/restore-report.json "$root/.rr-local/restore-report.json"
