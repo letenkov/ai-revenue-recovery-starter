@@ -27,3 +27,4 @@ with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as dst:
         dst.writestr(name, data)
 PY
 (cd frontend && npm run test:browser)
+python3 scripts/check_m2_restore.py
