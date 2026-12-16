@@ -34,7 +34,7 @@ if [ "${RR_MAVEN_OFFLINE:-0}" = 1 ]; then
   set -- -o -Dmaven.repo.local=/maven-cache
 fi
 SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw "$@" -B -ntp -V clean verify
-for suite in TermExtractionTest CoreTest PostgresTest JobApiTest ContractTextTest; do
+for suite in TermExtractionTest CoreTest PostgresTest JobApiTest ContractTextTest M3EvaluationTest; do
   grep -E '^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0,' "target/surefire-reports/recovery.$suite.txt"
 done
 jar=target/revenue-recovery-0.1.0.jar
