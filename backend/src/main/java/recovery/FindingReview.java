@@ -57,6 +57,8 @@ record FindingReview(Decision decision, long expectedVersion, BigDecimal confirm
             require(current.status().equals("CANDIDATE"), "ALREADY_REVIEWED");
             require(!current.evidenceIds().isEmpty(), "REVIEW_EVIDENCE");
             require(confirmedAmount.compareTo(new BigDecimal(current.potential())) <= 0, "REVIEW_AMOUNT");
+            // Existing receipts belong to the case, even if the current calculation changed.
+            require(confirmedAmount.compareTo(PaymentRecovery.total(store, c, id)) >= 0, "RECONCILIATION_REQUIRED");
             UUID correlation = UUID.randomUUID();
             store.execute(c, """
                     insert into finding_review(tenant,finding_id,revision_id,expected_version,decision,
@@ -70,7 +72,7 @@ record FindingReview(Decision decision, long expectedVersion, BigDecimal confirm
                     """, id, current.revisionId(), expectedVersion);
             require(changed == 1, "STALE_VERSION");
             var result = reader.current(c, id);
-            store.audit(c, "FINDING_" + result.status(), current.revisionId().toString(), correlation);
+            store.audit(c, decision == Decision.CONFIRM ? "FINDING_CONFIRMED" : "FINDING_REJECTED", current.revisionId().toString(), correlation);
             return result;
         });
     }

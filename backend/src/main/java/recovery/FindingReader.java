@@ -23,16 +23,41 @@ final class FindingReader {
     record Fragment(String id, String sourceId, String sourceHash, String locator, String excerpt) {}
 
     // Select the pointer and the revision in the same statement, without sending quotes to the list.
+    private static final String SOURCES = """
+            jsonb_array_length(c.evidence->'rows') +
+            (select count(*) from jsonb_object_keys(c.evidence->'terms')) as sources,
+            """;
     private static final String CURRENT = """
             select f.id, f.current_revision, f.contract_id, f.period, c.gap, f.row_version,
-                   jsonb_array_length(c.evidence->'rows') +
-                   (select count(*) from jsonb_object_keys(c.evidence->'terms')) as sources,
-                   case r.decision when 'CONFIRM' then 'CONFIRMED' when 'REJECT' then 'REJECTED'
-                       else 'CANDIDATE' end as status
+            """ + SOURCES + """
+                   case when r.decision='REJECT' then 'REJECTED'
+                        when r.decision is null then 'CANDIDATE'
+                        when ledger.total=r.confirmed_amount then 'RECOVERED'
+                        when ledger.total>0 then 'PARTIALLY_RECOVERED'
+                        else 'CONFIRMED' end as status
             from finding f join calculation c on c.tenant=f.tenant and c.id=f.current_revision
             left join finding_review r on r.tenant=f.tenant and r.finding_id=f.id and r.revision_id=c.id
+            left join lateral (
+                select sum(a.amount) as total from recovery_allocation a
+                where a.tenant=f.tenant and a.finding_id=f.id
+            ) ledger on true
             where f.tenant=? and c.outcome='CANDIDATE'
             """;
+
+    // A replay must return the original result, even after later payments or revisions.
+    Optional<Finding> replay(Connection c, String keyHash, String digest) throws SQLException {
+        try (var s = store.prepare(c, """
+                select a.finding_id, a.revision_id, c.contract_id, c.period, c.gap, a.result_version,
+                """ + SOURCES + """
+                       a.result_status, a.request_hash
+                from recovery_allocation a join calculation c on c.tenant=a.tenant and c.id=a.revision_id
+                where a.tenant=? and a.key_hash=?
+                """, keyHash); var rows = s.executeQuery()) {
+            if (!rows.next()) return Optional.empty();
+            require(digest.equals(rows.getString(9)), "IDEMPOTENCY_CONFLICT");
+            return Optional.of(finding(rows));
+        }
+    }
 
     private static Finding finding(ResultSet row) throws SQLException {
         UUID revision = row.getObject(2, UUID.class);

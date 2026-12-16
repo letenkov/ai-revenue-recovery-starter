@@ -35,7 +35,7 @@ docker compose exec -T postgres sh -ec 'PGPASSWORD="$DB_PASSWORD" psql -X -h 127
 
 1. Остановите процессы backend. Сделайте и проверьте резервные копии обеих баз и ролей. Сохраните прежние DB_NAME, DB_USER и пароли. Добавьте отдельный MIGRATOR_PASSWORD в .env по инструкции в корне.
 2. Из корня выполните `docker compose up -d --build --wait`, затем один раз `./scripts/upgrade_local_roles.sh`. Скрипт проверяет владельцев, создаёт роли, передаёт обе базы и объекты V1 мигратору. Каждая база обновляется в отдельной транзакции. При частичном сбое восстановите копии на отдельном томе перед повтором.
-3. Выполните сборку и migrate по инструкции выше. Убедитесь в успешном применении V2–V5, проверьте права и сохранность записей. V1 не редактируйте. Для отката используйте проверенные копии на отдельном томе.
+3. Выполните сборку и migrate по инструкции выше. Убедитесь в успешном применении V2–V6, проверьте права и сохранность записей. V1 не редактируйте. Для отката используйте проверенные копии на отдельном томе.
 
 ## Сценарий ручной сверки
 
@@ -68,7 +68,7 @@ RR_ACTOR=demo-analyst RR_ROLE=ANALYST java -jar "$jar" run DEMO-2026-11
 
 ## Локальный API M2
 
-Запуск из backend после сборки и migrate с переменными DB_URL, DB_USER и DB_PASSWORD. Нужны JDK 21 с keytool, OpenSSL, shasum, Python 3 и curl. Для существующей базы V2–V4 перед запуском выполните migrate под rr_migrator. Только для синтетики. Команды создают временный сертификат и отдельные токены для импорта, подтверждения и расчёта в DEMO. Запустите в одном терминале.
+Запуск из backend после сборки и migrate с переменными DB_URL, DB_USER и DB_PASSWORD. Нужны JDK 21 с keytool, OpenSSL, shasum, Python 3 и curl. Для существующей базы V2–V5 перед запуском выполните migrate под rr_migrator. Только для синтетики. Команды создают временный сертификат и отдельные токены для импорта, подтверждения и расчёта в DEMO. Запустите в одном терминале.
 
 ```sh
 jar=target/revenue-recovery-0.1.0.jar
@@ -160,7 +160,7 @@ done
 
 ### Решение контролёра
 
-Для версии схемы V5 и выше. После проверки карточки и доказательств C-A в том же терминале возьмите rowVersion именно из просмотренной карточки. Пример частичного подтверждения на синтетических данных
+После миграции до V6. После проверки карточки и доказательств C-A в том же терминале возьмите rowVersion именно из просмотренной карточки. Пример частичного подтверждения на синтетических данных
 
 ```sh
 version=$(printf '%s' "$card" | python3 -c 'import json,sys; print(json.load(sys.stdin)["rowVersion"])')
@@ -173,6 +173,60 @@ request_job "$analyst_token" "$api/findings/$finding_id" | python3 -m json.tool
 Ответ 200 содержит CONFIRMED и новую rowVersion. Поле potential сохраняет исходные 117500.00. Подтверждённая сумма хранится в finding_review. В схеме ответа Finding отдельного поля для неё нет. Для проверки отклонения на другой открытой находке используйте REJECT, её актуальную версию, явную сумму "0.00" и основание. По [D10](../docs/01-project/06-decisions.md#d10-сумма-решения-контролёра) для CONFIRM действует `0 < confirmedAmount <= potential`. Для обоих решений обязательны сумма и непустое основание.
 
 Повтор решения и устаревшая версия дают 409. Перечитайте карточку и проверьте ревизию перед дальнейшими действиями. Для чужого клиента ответ 404, без роли CONTROLLER — 403. Превышение potential, неверный формат суммы, пустое основание и дополнительные поля дают 422. После изменения входов новая ревизия требует отдельного решения.
+
+### Учёт поступлений
+
+Продолжайте в том же терминале после подтверждения 100 000,01 ₽ по C-A. Этот сценарий регистрирует уже полученные дополнительные платежи. Приложение не выставляет счёт и не переводит деньги.
+
+1. Создайте новый синтетический снимок с дополнительным счётом и двумя поступлениями. У исходного снимка и эталонных файлов в репозитории сохранятся прежние хеши.
+
+```sh
+python3 - "$tls_dir/demo.zip" "$tls_dir/receipts.zip" <<'PY'
+import hashlib, json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src:
+    manifest = json.loads(src.read("manifest.json"))
+    files = {name: src.read(name) for name in manifest["files"]}
+manifest["snapshot_id"] = "DEMO-2026-11-receipts"
+files["invoices.csv"] = files["invoices.csv"].rstrip(b"\r\n") + b"\r\nI-extra,C-A,2026-11,100000.01,ACTIVE\r\n"
+files["payments.csv"] = files["payments.csv"].rstrip(b"\r\n") + (
+    b"\r\nextra-1,I-extra,60000.00,2026-12-15\r\nextra-2,I-extra,40000.01,2026-12-15\r\n")
+manifest["files"] = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as dst:
+    dst.writestr("manifest.json", json.dumps(manifest))
+    for name, data in files.items():
+        dst.writestr(name, data)
+PY
+receipts=$(request_job "$token" -H 'Idempotency-Key: demo-receipts' -F "snapshot=@$tls_dir/receipts.zip" "$api/imports" | read_job_id)
+request_job "$token" "$api/jobs/$receipts"
+```
+
+2. Повторяйте последний GET до SUCCEEDED. Для проверки поступлений достаточно импорта. Запуск новой сверки изменит ревизию и потребует повторного решения. Проверьте вручную связь платежей с делом и укажите основание в reason. Прочитайте карточку и убедитесь, что статус CONFIRMED.
+
+```sh
+reviewed=$(request_job "$controller_token" "$api/findings/$finding_id")
+printf '%s\n' "$reviewed" | python3 -m json.tool
+read_version() { python3 -c 'import json,sys; print(json.load(sys.stdin)["rowVersion"])'; }
+record_receipt() {
+  request_job "$controller_token" -H "Idempotency-Key: receipt-$1" -H 'Content-Type: application/json' \
+    -d "{\"paymentId\":\"extra-$1\",\"allocationId\":\"demo-part-$1\",\"amount\":\"$2\",\"expectedVersion\":$3,\"reason\":\"Сверены I-extra и платёж extra-$1 по C-A\"}" \
+    "$api/findings/$finding_id/recoveries"
+}
+v1=$(printf '%s' "$reviewed" | read_version)
+partial=$(record_receipt 1 60000.00 "$v1")
+printf '%s\n' "$partial" | python3 -m json.tool
+```
+
+3. Проверьте PARTIALLY_RECOVERED. Передайте версию из первого ответа для второго платежа.
+
+```sh
+v2=$(printf '%s' "$partial" | read_version)
+record_receipt 2 40000.01 "$v2" | python3 -m json.tool
+request_job "$analyst_token" "$api/findings/$finding_id" | python3 -m json.tool
+```
+
+Ожидайте RECOVERED. Поле potential сохраняет значение 117500.00. Сумма двух записей в recovery_allocation равна 100000.01. При повторе исходного запроса с прежним ключом сервер вернёт исходный ответ. Чтобы узнать актуальный статус, запросите карточку.
+
+Для запроса нужны роль CONTROLLER, Idempotency-Key, уникальный allocationId, paymentId, положительная сумма строкой с двумя десятичными знаками, expectedVersion и непустое основание. Конфликт ключа, версии, повтор allocationId и отсутствие подтверждения дают 409. Ненайденный платёж или дело другого клиента дают 404. При превышении остатка платежа или подтверждённой суммы сервер вернёт 422.
 
 ### Завершение проверки API
 
@@ -192,15 +246,16 @@ unset token controller_token controller_digest analyst_token digest analyst_dige
 | POST /api/v1/contract-terms/{termId}/approval | CONTROLLER, автор черновика | 200, termId и APPROVED |
 | GET /api/v1/jobs/{jobId} | ADMIN для импорта, ANALYST для расчёта, AUDITOR для обоих | 200, id, status и correlationId |
 | POST /api/v1/findings/{findingId}/review | CONTROLLER | 200, карточка с решением и новой rowVersion |
+| POST /api/v1/findings/{findingId}/recoveries | CONTROLLER | 200, карточка после учёта поступления |
 | GET /api/v1/findings?period=YYYY-MM | ANALYST, CONTROLLER, AUDITOR | 200, items и truncated |
 | GET /api/v1/findings/{findingId} | ANALYST, CONTROLLER, AUDITOR | 200, карточка с revisionId и evidenceIds |
 | GET /api/v1/evidence/{evidenceId} | ANALYST, CONTROLLER, AUDITOR | 200, фрагмент, путь, SHA-256 и позиция |
 
-POST imports и runs требуют один непустой Idempotency-Key до 256 символов. Область ключа — клиент и операция. Сравниваются байты ZIP без multipart-обёртки или нормализованные поля JSON. Для другого содержимого с тем же ключом возвращается 409. Без Bearer ответ 401, без прав 403, для чужого или неизвестного объекта 404. Ошибка параметров или несовпадение периода даёт 422. Ошибки содержимого ZIP определяются асинхронно. При FAILED код причины доступен в api_job.error_code и аудите JOB_FAILED по correlationId.
+POST imports, runs и recoveries требуют один непустой Idempotency-Key до 256 символов. Область ключа — клиент и операция. Сравниваются байты ZIP без multipart-обёртки или нормализованные поля JSON. Для другого содержимого с тем же ключом возвращается 409. Без Bearer ответ 401, без прав 403, для чужого или неизвестного объекта 404. Ошибка параметров или несовпадение периода даёт 422. Ошибки содержимого ZIP определяются асинхронно. При FAILED код причины доступен в api_job.error_code и аудите JOB_FAILED по correlationId.
 
 Лимиты стенда — архив и каждый файл до 25 000 000 байт, распакованный набор до 100 000 000 байт, до 2048 записей ZIP, JSON до 16 384 байт. Принимается одна часть snapshot. В корне архива ожидаются manifest.json и перечисленные файлы с путями по CSV-контракту. Пакет остаётся в PostgreSQL до завершения задания. Временный ZIP удаляется после разбора. Не отправляйте реальные данные.
 
-При обновлении с V2–V4 проверьте резервную копию и остановите старый сервер перед migrate. При откате остановите обработчики и восстановите копию в отдельной БД. Не редактируйте применённые миграции.
+При обновлении с V2–V5 проверьте резервную копию и остановите старый сервер перед migrate. При откате остановите обработчики и восстановите копию в отдельной БД. Не редактируйте применённые миграции.
 
 ## Документы M2.3
 

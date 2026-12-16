@@ -204,6 +204,22 @@ class CoreTest {
         assertThrows(Csv.Invalid.class, () -> FindingReview.parse(new byte[16_385]));
     }
 
+    @Test void recoveryValidatesFieldsBeforeDatabaseAccess() throws Exception {
+        var request = JSON.createObjectNode().put("paymentId", "payment").put("allocationId", "part")
+                .put("amount", "0.01").put("expectedVersion", 1).put("reason", "Checked");
+        var valid = PaymentRecovery.parse(JSON.writeValueAsBytes(request));
+        assertEquals(new BigDecimal("0.01"), valid.amount());
+        assertThrows(SecurityException.class, () -> valid.apply(null,
+                new Identity("DEMO", "actor", Identity.Role.ANALYST), "id", "key"));
+        for (var bad : List.of(request.deepCopy().put("amount", 1), request.deepCopy().put("amount", "0.00"),
+                request.deepCopy().put("amount", "-1.00"), request.deepCopy().put("amount", "1.001"),
+                request.deepCopy().put("paymentId", " "), request.deepCopy().put("allocationId", ""),
+                request.deepCopy().put("expectedVersion", -1), request.deepCopy().put("expectedVersion", "1"),
+                request.deepCopy().put("reason", " "), request.deepCopy().put("tenant", "foreign")))
+            assertThrows(Csv.Invalid.class, () -> PaymentRecovery.parse(JSON.writeValueAsBytes(bad)));
+        assertThrows(Csv.Invalid.class, () -> PaymentRecovery.parse(new byte[16_385]));
+    }
+
     @Test void roleDeniedBeforeDatabase() {
         assertThrows(SecurityException.class, () -> new FindingReader(null, new Identity("DEMO","admin",Identity.Role.ADMIN)));
         var service = new RecoveryService(null, new Identity("DEMO","admin",Identity.Role.ADMIN));

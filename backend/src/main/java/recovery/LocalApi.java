@@ -33,6 +33,7 @@ import java.util.*;
 class LocalApi {
     private static final String FINDINGS = "/api/v1/findings";
     private static final String CARD = FINDINGS + "/{findingId}";
+    private static final String RECOVERIES = CARD + "/recoveries";
     private static final String REVIEW = CARD + "/review";
     private static final String EVIDENCE = "/api/v1/evidence/{evidenceId}";
     private static final String APPROVAL = "/api/v1/contract-terms/{termId}/approval";
@@ -40,11 +41,12 @@ class LocalApi {
 
     LocalApi(DataSource db) throws SQLException {
         Application.requireRuntime(db);
-        // Fail before accepting HTTP traffic when the local database still needs V5.
+        // Fail before accepting HTTP traffic when the local database still needs V6.
         try (var c = db.getConnection(); var query = c.createStatement()) {
             query.execute("select id from api_job where false");
             query.execute("select id from term_draft where false");
             query.execute("select revision_id from finding_review where false");
+            query.execute("select allocation_id from recovery_allocation where false");
         }
         this.db = db;
     }
@@ -93,12 +95,12 @@ class LocalApi {
                 reject(res, 401, new Problem("UNAUTHORIZED", "Authentication required"));
         return http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(c -> c.disable())
-                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", APPROVAL, REVIEW))
+                .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", APPROVAL, REVIEW, RECOVERIES))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
-                        .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW).hasRole("CONTROLLER")
+                        .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW, RECOVERIES).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE)
                             .hasAnyRole("ANALYST", "CONTROLLER", "AUDITOR")
                         .anyRequest().denyAll())
@@ -174,10 +176,20 @@ class LocalApi {
         String code = error instanceof Csv.Invalid invalid ? invalid.code : "SNAPSHOT";
         return switch (code) {
             case "IDEMPOTENCY_CONFLICT" -> ResponseEntity.status(409).body(new Problem("CONFLICT", "Key already used"));
-            case "STALE_VERSION", "ALREADY_APPROVED", "ALREADY_REVIEWED" -> ResponseEntity.status(409).body(new Problem("CONFLICT", code));
+            case "RECOVERY_CONFLICT", "RECONCILIATION_REQUIRED", "NOT_CONFIRMED",
+                    "STALE_VERSION", "ALREADY_APPROVED", "ALREADY_REVIEWED" -> ResponseEntity.status(409).body(new Problem("CONFLICT", code));
             case "NOT_FOUND" -> ResponseEntity.status(404).body(new Problem(code, "Resource not found"));
             default -> ResponseEntity.status(422).body(new Problem("VALIDATION_ERROR", code));
         };
+    }
+
+    @PostMapping(value = RECOVERIES, consumes = MediaType.APPLICATION_JSON_VALUE)
+    FindingReader.Finding recover(@PathVariable String findingId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        Snapshot.require(request.getParameterMap().isEmpty(), "QUERY");
+        String key = key(request);
+        var recovery = PaymentRecovery.parse(request.getInputStream().readNBytes(16_385));
+        return recovery.apply(db, principal.getAttribute("identity"), findingId, key);
     }
 
     @PostMapping(value = REVIEW, consumes = MediaType.APPLICATION_JSON_VALUE)
