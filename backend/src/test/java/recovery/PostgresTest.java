@@ -127,6 +127,79 @@ class PostgresTest {
         }
     }
 
+    @Test void investigationIsPinnedIdempotentAndDoesNotDecideTheCase() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "agent");
+            new RecoveryService(db, new Identity(tenant, "loader", ADMIN)).importBatch(dir);
+            var reviewer = new Identity(tenant, "controller", CONTROLLER);
+            new RecoveryService(db, reviewer).approve("agent", "C-A", "C-A-V1", batch.text("contracts/C-A.md"), "checked");
+            var user = new Identity(tenant, "reader", ANALYST);
+            var analyst = new RecoveryService(db, user);
+            analyst.reconcile("agent");
+            var reader = new FindingReader(db, user);
+            var item = reader.list("2026-11").items().getFirst();
+            var dashboard = new Reports(db, user).dashboard("2026-11");
+            var jobs = new Investigations(db, user);
+            var kind = JobRequest.Kind.INVESTIGATE;
+            byte[] payload = item.id().toString().getBytes();
+            var job = analyst.submit(kind, "first", payload).id();
+            assertEquals(job, analyst.submit(kind, "first", payload).id());
+            assertThrows(Csv.Invalid.class, () -> analyst.submit(kind, "first", UUID.randomUUID().toString().getBytes()));
+            var worker = new JobWorker(db, java.util.List.of(tenant));
+            worker.process(worker.claim(tenant));
+            assertEquals("SUCCEEDED", analyst.job(job).orElseThrow().status());
+            var report = jobs.read(job);
+            assertFalse(report.stale());
+            assertEquals("SUPPORTED", report.conclusion().status());
+            assertTrue(report.conclusion().summary().contains("117500.00"));
+            assertTrue(item.evidenceIds().containsAll(report.conclusion().evidence_ids()));
+            assertEquals("8", scalar(db,"select count(*) from audit_event where tenant=? and action='INVESTIGATION_TOOL'"));
+            assertEquals("1", scalar(db,"select count(*) from investigation_result where tenant=? and turns=5 and tokens between 1 and 12000"));
+            assertEquals(dashboard, new Reports(db,user).dashboard("2026-11"));
+            assertEquals(item, reader.get(item.id().toString()));
+            assertThrows(SecurityException.class, () -> new Investigations(db,reviewer).read(job));
+            assertThrows(Csv.Invalid.class, () -> new Investigations(db,new Identity("foreign","x",ANALYST)).read(job));
+            assertEquals("MODEL_FAILURE", jobs.run(job,(p,f,o) -> { throw new java.io.IOException(); }).outcome());
+            var invalid = jobs.run(job,(p,f,o) -> {
+                var turn = InvestigationLoop.fixture(p,f,o);
+                if (turn.proposal() != null)
+                    ((ObjectNode)turn.proposal()).putArray("evidence_ids").add(UUID.randomUUID() + ".0");
+                return turn;
+            });
+            assertEquals("INVALID_PROPOSAL", invalid.outcome());
+            assertEquals("INCONCLUSIVE", invalid.conclusion().status());
+            assertTrue(invalid.conclusion().evidence_ids().isEmpty());
+            assertEquals("TURN_LIMIT", jobs.run(job,(p,f,o) -> InvestigationLoop.fixture(p,f,Map.of())).outcome());
+            assertEquals("TOKEN_LIMIT", jobs.run(job,(p,f,o) -> new InvestigationLoop.Turn(java.util.List.of(),
+                    JSON.createObjectNode().put("summary","x".repeat(12000)))).outcome());
+            assertEquals("DENIED", jobs.run(job,(p,f,o) -> new InvestigationLoop.Turn(java.util.List.of(
+                    new InvestigationLoop.Request("approve", Map.of())), null)).outcome());
+            var data = InvestigationData.open(db, user, item.id(), item.revisionId());
+            var timed = new InvestigationLoop(data, () -> 60_000_000_000L, 0).run(InvestigationLoop::fixture);
+            assertEquals("TIME_LIMIT", timed.outcome());
+            assertEquals(0, timed.turns());
+            assertEquals("MODEL_REFUSAL", jobs.run(job, (p,f,o) ->
+                    new InvestigationLoop.Turn(java.util.List.of(), null)).outcome());
+            assertEquals("INVALID_PROPOSAL", jobs.run(job, (p,f,o) -> {
+                var turn = InvestigationLoop.fixture(p,f,o);
+                if (turn.proposal() != null) ((ObjectNode)turn.proposal()).put("summary","999999.00");
+                return turn;
+            }).outcome());
+            var pending = analyst.submit(kind, "second", payload).id();
+            new FindingReview(FindingReview.Decision.REJECT, item.rowVersion(), new BigDecimal("0.00"),
+                    "manual").apply(db, reviewer, item.id().toString());
+            worker.process(worker.claim(tenant));
+            assertTrue(jobs.read(pending).stale());
+            assertTrue(jobs.read(job).stale());
+            assertEquals("INCONCLUSIVE", jobs.read(job).conclusion().status());
+            assertEquals(job, analyst.submit(kind, "first", payload).id());
+            assertThrows(Csv.Invalid.class, () -> analyst.submit(kind, "third", payload));
+        }
+    }
+
     @Test void investigationToolsPinOneUnreviewedCaseAndRejectOutOfScopeCalls() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {

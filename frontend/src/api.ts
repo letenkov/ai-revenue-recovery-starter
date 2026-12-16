@@ -133,7 +133,7 @@ export function client(token: string) {
     if (key) headers['Idempotency-Key'] = key
     if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
     const response = await fetch('/api/v1/' + path, {
-      method: body ? 'POST' : 'GET',
+      method: body || key ? 'POST' : 'GET',
       headers,
       redirect: 'error',
       cache: 'no-store',

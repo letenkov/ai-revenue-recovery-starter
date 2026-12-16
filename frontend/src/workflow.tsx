@@ -363,6 +363,80 @@ function Evidence({ api, id, index }: { api: Api; id: string; index: number }) {
   )
 }
 
+type InvestigationReport = {
+  findingId: string
+  revisionId: string
+  stale: boolean
+  conclusion: {
+    status: 'SUPPORTED' | 'INCONCLUSIVE'
+    summary: string
+    evidence_ids: string[]
+    unresolved_questions: string[]
+    suggested_review: string
+  }
+}
+
+function Investigation({ api, item }: { api: Api; item: Finding }) {
+  const task = useTask()
+  const key = useRef(crypto.randomUUID())
+  const [result, set] = useState<InvestigationReport['conclusion']>()
+  const [jobId, remember] = useState('')
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+
+  async function investigate() {
+    set(undefined)
+    const job = await api<Job>('findings/' + item.id + '/investigations', undefined, key.current)
+    remember(job.id)
+    const path = 'jobs/' + job.id
+    let state = job.status
+    const deadline = Date.now() + 70000
+    while (state === 'PENDING' || state === 'RUNNING') {
+      if (Date.now() >= deadline) throw Error('Задание ещё выполняется. Запросите результат повторно.')
+      await new Promise(resolve => setTimeout(resolve, 600))
+      if (!active.current) return
+      state = (await api<Job>(path)).status
+    }
+    if (state !== 'SUCCEEDED') {
+      key.current = crypto.randomUUID()
+      throw Error('Расследование не завершилось. Проверьте источники вручную.')
+    }
+    const report = await api<InvestigationReport>(path + '/investigation')
+    if (report.stale || report.findingId !== item.id || report.revisionId !== item.revisionId)
+      throw Error('Дело изменилось. Откройте его заново из сводки.')
+    if (!report.conclusion.evidence_ids.every(id => item.evidenceIds.includes(id)))
+      throw Error('Не удалось проверить ссылки. Сверьте источники вручную.')
+    set(report.conclusion)
+    key.current = crypto.randomUUID()
+  }
+
+  return (
+    <section className="panel">
+      <h2>Расследование</h2>
+      <p>Локальная имитация модели. Проверка не меняет суммы и статус дела.</p>
+      <button disabled={task.busy} onClick={() => void task.run(investigate)}>
+        {task.busy ? 'Проверяем источники…' : 'Запустить расследование'}
+      </button>
+      {task.alert}
+      {result && (
+        <div role="status">
+          <h3>{result.status === 'SUPPORTED' ? 'Расхождение обосновано' : 'Нужна ручная проверка'}</h3>
+          <p>{result.summary}</p>
+          {result.unresolved_questions.map(q => <p key={q}>{q}</p>)}
+          <p>{result.suggested_review}</p>
+          {result.evidence_ids.length > 0 && (
+            <p>Источники по списку доказательств — {result.evidence_ids.map(id => item.evidenceIds.indexOf(id) + 1).join(', ')}</p>
+          )}
+        </div>
+      )}
+      {jobId && <p><small>Задание · {jobId}</small></p>}
+    </section>
+  )
+}
+
 export function Detail({ item, role, api, done }: { item: Finding; role: Role; api: Api; done: () => void }) {
   const [decision, choose] = useState('CONFIRM')
   const review = item.status === 'CANDIDATE'
@@ -388,6 +462,7 @@ export function Detail({ item, role, api, done }: { item: Finding; role: Role; a
           <Evidence key={id} {...{ api, id, index }} />
         ))}
       </section>
+      {role === 'ANALYST' && review && <Investigation key={item.revisionId} api={api} item={item} />}
       {role === 'CONTROLLER' && (review || receipt) && (
         <section className="panel">
           <h2>{review ? 'Решение по находке' : 'Учёт поступления'}</h2>

@@ -11,7 +11,7 @@ import java.util.zip.ZipFile;
 import static recovery.Snapshot.*;
 
 final class JobRequest {
-    enum Kind { IMPORT, RUN }
+    enum Kind { IMPORT, RUN, INVESTIGATE }
     record Run(String period, String snapshotId) {}
 
     static Run run(byte[] bytes) {

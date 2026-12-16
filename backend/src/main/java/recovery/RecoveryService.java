@@ -74,6 +74,8 @@ final class RecoveryService {
                     return new Job(existing, rows.getString("status"), existing);
                 }
             }
+            if (kind == JobRequest.Kind.INVESTIGATE)
+                new Investigations(db, user).pin(c, id, payload);
             if (kind == JobRequest.Kind.RUN) {
                 var run = JobRequest.run(payload);
                 try (var s = prepare(c, "select period from snapshot where tenant=? and id=?", run.snapshotId());

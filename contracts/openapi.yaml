@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AI Revenue Recovery API (draft)
-  version: 0.2.0
+  version: 0.3.0
   description: Initial endpoints. Import snapshot archive is bounded and validated;
     final document management and export endpoints to be specified in M1/M2.
 servers:
@@ -103,6 +103,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: *id001
+  /api/v1/jobs/{jobId}/investigation:
+    get:
+      operationId: getInvestigation
+      description: Analyst or auditor. Returns 404 until a result exists. Stale reports omit the original draft.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationReport'
+        '401':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Request rejected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
           description: Request rejected
           content:
             application/json:
@@ -597,6 +631,38 @@ components:
       - message
       - correlationId
       additionalProperties: false
+    InvestigationReport:
+      type: object
+      additionalProperties: false
+      required: [findingId, revisionId, stale, conclusion]
+      properties:
+        findingId: *id001
+        revisionId: *id001
+        stale:
+          type: boolean
+        conclusion:
+          type: object
+          additionalProperties: false
+          required: [status, summary, evidence_ids, unresolved_questions, suggested_review]
+          properties:
+            status:
+              type: string
+              enum: [SUPPORTED, INCONCLUSIVE]
+            summary:
+              type: string
+              maxLength: 2000
+            evidence_ids:
+              type: array
+              uniqueItems: true
+              items:
+                type: string
+            unresolved_questions:
+              type: array
+              items:
+                type: string
+            suggested_review:
+              type: string
+              maxLength: 1000
     Job:
       type: object
       properties:
