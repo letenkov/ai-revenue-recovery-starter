@@ -1,6 +1,6 @@
 # AI Revenue Recovery • M1
 
-Локальный пакетный backend для синтетики. Команды выполняются в backend. Maven 3.9.9, JDK 21, Spring Boot 3.5.7, Flyway 11.7.2 и PostgreSQL JDBC 42.7.8. Скрипт mvnw использует локальный Maven нужной версии или загружает архив с проверкой SHA-512. Для загрузки нужны curl, unzip и shasum. JAVA_HOME и java в PATH должны указывать на один JDK.
+Локальный пакетный backend для синтетики. Команды выполняются в backend. Maven 3.9.9, JDK 21, Spring Boot 4.2.0, Spring Framework 7.1.0, Spring Security 7.2.0, Tomcat 11.0.30, Flyway 12.11.0 и PostgreSQL JDBC 42.7.14. Скрипт mvnw использует локальный Maven нужной версии или загружает архив с проверкой SHA-512. Для загрузки нужны curl, unzip и shasum. JAVA_HOME и java в PATH должны указывать на один JDK.
 
 ## Проверка без базы
 

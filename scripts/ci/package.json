@@ -1,0 +1,8 @@
+{
+  "name": "recovery-ci",
+  "private": true,
+  "version": "0.1.0",
+  "dependencies": {
+    "@apidevtools/swagger-parser": "13.1.0"
+  }
+}

@@ -4,6 +4,8 @@
 
 ## Состояние проекта
 
+- [M4.1 · RA-01](docs/01-project/13-m4-plan.md). После обновления Spring и Tomcat приёмка M3 пройдена. В SBOM backend и frontend нет HIGH и CRITICAL. В образе PostgreSQL остаются [1 CRITICAL и 30 HIGH](docs/05-security/03-critical-review.md). Выпуск заблокирован. CI на GitHub ещё не проверен.
+
 - [Локальный HTTPS API](backend/README.md#локальный-api-m2) принимает POST /api/v1/imports и POST /api/v1/runs. Статус доступен через GET /api/v1/jobs/{jobId}. [План и результаты M2](docs/01-project/11-m2-plan.md).
 - [Документы M2.3](backend/README.md#документы-m23) загружаются в снимке. Контролёр выбирает цитату через CLI и подтверждает через POST /api/v1/contract-terms/{termId}/approval.
 - [Находки M2.4](backend/README.md#проверка-находок) доступны через GET /api/v1/findings?period=YYYY-MM, GET /api/v1/findings/{findingId} и GET /api/v1/evidence/{evidenceId}.
@@ -23,6 +25,6 @@
 1. Для [повтора регрессии M1](README.md#регрессия-m1) выполнить `./scripts/test_postgres.sh` и `./scripts/verify_m1.sh`.
 2. Для [повтора приёмки M2](README.md#приёмка-m2-без-ai) выполнить `./scripts/verify_m2.sh`. Включает регрессию M1.
 3. Для [повтора приёмки M3](README.md#приёмка-m3) выполнить `./scripts/verify_m3.py`. Включает регрессию M2 и оценку имитаций.
-4. **M4, RA-01/12/13.** CI и SBOM, восстановление из резервной копии, нагрузочные проверки и решение о пилоте. RA-14 оставить за пределами пилота.
+4. **M4, RA-01/12/13.** Проверить CI на GitHub, проверить обновление образа PostgreSQL и разобрать 30 HIGH, затем проверить восстановление на отдельном экземпляре, нагрузку и готовность к пилоту. RA-14 оставить за пределами пилота.
 
 [Подробный план MVP](docs/01-project/10-mvp-plan.md) · [Backlog](docs/01-project/05-backlog.md) · [Открытые решения](docs/01-project/06-decisions.md)

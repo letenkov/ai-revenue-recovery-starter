@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -43,12 +43,20 @@ class JobApiTest {
     private String base;
     private final String tenant = "synthetic-" + UUID.randomUUID();
 
+    private static void checkSecurityHeaders(HttpResponse<?> response) {
+        var headers = response.headers();
+        assertTrue(headers.firstValue("content-security-policy").orElseThrow().contains("default-src 'self'"));
+        assertTrue(headers.firstValue("cache-control").orElseThrow().contains("no-store"));
+        assertEquals("nosniff", headers.firstValue("x-content-type-options").orElseThrow());
+    }
+
     private JsonNode get(String path, String auth, int status) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(10))
                 .header("X-Tenant", tenant).header("X-Role", "ADMIN").header("X-Actor", "spoof");
         if (auth != null) request.header("Authorization", auth);
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(status, response.statusCode(), response.body());
+        checkSecurityHeaders(response);
         assertTrue(response.headers().firstValue("set-cookie").isEmpty());
         if (status == 401) assertEquals("Bearer", response.headers().firstValue("www-authenticate").orElseThrow());
         var data = JSON.readTree(response.body());
@@ -87,6 +95,7 @@ class JobApiTest {
         if (key != null) request.header("Idempotency-Key", key);
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response.body());
+        checkSecurityHeaders(response);
         var data = JSON.readTree(response.body());
         if (expected == 200 && (path.endsWith("/review") || path.endsWith("/recoveries"))) {
             assertEquals(9, data.size());

@@ -1,0 +1,60 @@
+from pathlib import Path
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+from report import ROOT, gate, inventory, TYPES, write
+
+
+class InventoryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+
+    def test_empty_inventory(self):
+        path = self.folder / 'empty.json'
+        write(path, {'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'components': []})
+        with self.assertRaises(ValueError):
+            inventory(path, 'backend')
+
+    def test_missing_dependencies(self):
+        path = self.folder / 'partial.json'
+        write(path, dict(bomFormat='CycloneDX', specVersion='1.5', components=[dict(name='react', version='1')],
+                         metadata=dict(component=dict(purl='pkg:npm/recovery-ui@0.1.0'))))
+        with self.assertRaises(ValueError):
+            inventory(path, 'frontend')
+
+    def test_backend_inventory(self):
+        pom = ET.parse(ROOT / 'backend/pom.xml')
+        path = self.folder / 'backend.json'
+        root = dict(name=pom.findtext('./{*}artifactId'), version=pom.findtext('./{*}version'))
+        versions = {name: '1' for name in ('postgresql', 'flyway-core', 'pdfbox', 'spring-boot-starter-webmvc',
+                                           'spring-boot-starter-flyway', 'spring-security-web', 'spring-webmvc')}
+        versions['spring-boot'] = pom.findtext('./{*}parent/{*}version')
+        versions['tomcat-embed-core'] = versions['tomcat-embed-el'] = pom.findtext('./{*}properties/{*}tomcat.version')
+
+        def check(deps):
+            write(path, dict(bomFormat='CycloneDX', specVersion='1.6', metadata=dict(component=root),
+                             components=[dict(name=k, version=v) for k, v in deps.items()]))
+            inventory(path, 'backend')
+
+        check(versions)
+        with self.assertRaises(ValueError):
+            check({**versions, 'tomcat-embed-el': '0.0.0'})
+        with self.assertRaises(ValueError):
+            check({k: v for k, v in versions.items() if k != 'spring-security-web'})
+
+    def test_release_gate(self):
+        path = self.folder / 'summary.json'
+        counts = {app: dict(critical=0) for app in TYPES}
+        write(path, counts)
+        gate(self.folder)
+        for app in TYPES:
+            with self.subTest(app=app), self.assertRaises(SystemExit):
+                write(path, {**counts, app: dict(critical=1)})
+                gate(self.folder)
+
+
+if __name__ == '__main__':
+    unittest.main()
