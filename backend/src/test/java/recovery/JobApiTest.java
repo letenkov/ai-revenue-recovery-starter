@@ -169,9 +169,23 @@ class JobApiTest {
 
     private static final String NOVEMBER = "findings?period=2026-11";
 
+    private static final String DASH = "dashboard?period=2026-11";
+
+    private void totals(String token, String potential, String confirmed, String recovered, int blocked) throws Exception {
+        var expected = JSON.createObjectNode().put("period", "2026-11").put("potential", potential)
+                .put("confirmed", confirmed).put("recovered", recovered).put("blockedCount", blocked);
+        assertEquals(expected, get(DASH, "Bearer " + token, 200));
+    }
+
     private JsonNode exerciseFindings(String analyst, String reviewer, String auditor,
                                       String admin, String foreign, Map<String,byte[]> files) throws Exception {
         String auth = "Bearer " + analyst;
+        get(DASH, null, 401);
+        get(DASH, "Bearer " + admin, 403);
+        for (String invalid : List.of("dashboard", "dashboard?period=2026-00", DASH + "&period=2026-11",
+                DASH + "&tenant=other")) get(invalid, auth, 422);
+        totals(foreign, "0.00", "0.00", "0.00", 0);
+        totals(analyst, "117500.00", "0.00", "0.00", 7);
         get(NOVEMBER, null, 401);
         get(NOVEMBER, "Bearer " + admin, 403);
         for (String invalid : List.of("findings", "findings?period=2026-13", NOVEMBER + "&period=2026-11",
@@ -252,6 +266,7 @@ class JobApiTest {
 
         var after = post(path, reviewer, null, body, 200);
         assertEquals("CONFIRMED", after.get("status").asText());
+        totals(reviewer, "0.00", "100000.01", "0.00", 6);
         assertEquals(version + 1, after.get("rowVersion").longValue());
         for (String field : List.of("id", "revisionId", "evidenceIds", "potential"))
             assertEquals(before.get(field), after.get(field));
@@ -296,6 +311,7 @@ class JobApiTest {
         assertEquals(before, get(card, "Bearer " + controller, 200));
         var partial = post(path, controller, "one", first, 200);
         assertEquals("PARTIALLY_RECOVERED", partial.get("status").asText());
+        totals(analyst, "0.00", "100000.01", "60000.00", 6);
         assertEquals(version + 1, partial.get("rowVersion").asLong());
         assertEquals(partial, post(path, controller, "one", first, 200));
         post(path, controller, "one", allocation("extra-1", "part-1", "1.00", version), 409);
@@ -310,6 +326,7 @@ class JobApiTest {
             assertEquals(before.get(field), full.get(field));
         assertEquals(partial, post(path, controller, "one", first, 200));
         assertEquals(full, get(card, "Bearer " + auditor, 200));
+        totals(auditor, "0.00", "100000.01", "100000.01", 6);
         assertEquals(full, get(NOVEMBER, "Bearer " + analyst, 200).get("items").get(0));
     }
 
@@ -356,6 +373,7 @@ class JobApiTest {
         var controller = new RecoveryService(db, new Identity(tenant, "local-CONTROLLER", Identity.Role.CONTROLLER));
         var analyst = new RecoveryService(db, new Identity(tenant, "analyst", Identity.Role.ANALYST));
         var before = analyst.reconcile("documents");
+        totals(reviewer, "0.00", "0.00", "0.00", 8);
         assertTrue(get(NOVEMBER, "Bearer " + reviewer, 200).get("items").isEmpty());
         get("findings/" + old.get("id").asText(), "Bearer " + reviewer, 404);
         assertEquals("TERM_NOT_APPROVED", before.get("C-A").reason());
@@ -456,10 +474,25 @@ class JobApiTest {
             get(path, null, 401);
             exerciseQueue(db, files, admin, analyst, auditor, other);
             var old = exerciseFindings(analyst, reviewer, auditor, admin, foreign, files);
+            var reports = new Reports(db, new Identity(tenant, "observer", Identity.Role.AUDITOR));
+            String finding = old.get("id").asText(), revision = old.get("revisionId").asText();
+            var original = reports.export(finding, revision);
+            assertEquals("web", original.snapshotId());
+            assertEquals("117500.00", original.potential());
+            assertEquals(147, original.accepted());
+            assertEquals("267500.00", original.expected());
+            assertEquals("150000.00", original.invoiced());
+            assertEquals(old.get("evidenceIds").size(), original.evidence().size());
+            assertEquals("contracts/C-A.md", original.evidence().getLast().sourceId());
             exerciseDocuments(db, files, admin, reviewer, foreign, old);
             checkRevision(old, analyst);
             exerciseReview(old, reviewer, analyst, auditor, admin, foreign);
             exerciseRecoveries(files, old, reviewer, admin, analyst, auditor, foreign);
+            assertArrayEquals(JSON.writeValueAsBytes(original), JSON.writeValueAsBytes(reports.export(finding, revision)));
+            String revised = get("findings/" + finding, "Bearer " + analyst, 200).get("revisionId").asText();
+            var pdf = reports.export(finding, revised).evidence().getLast();
+            assertEquals(ContractTextTest.PRICE, pdf.excerpt());
+            assertTrue(pdf.locator().startsWith("page:2:offset:"));
             try (var c = db.getConnection(); var query = c.prepareStatement("""
                     select distinct actor from audit_event where tenant=?
                     and correlation_id=? and action='JOB_READ' order by actor

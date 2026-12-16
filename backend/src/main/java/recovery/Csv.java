@@ -25,12 +25,17 @@ final class Csv {
     }
 
     static String excerpt(String text, int columns, int number) {
-        String[] result = new String[1];
+        return excerpts(text, columns, Set.of(number)).get(number);
+    }
+
+    static Map<Integer,String> excerpts(String text, int columns, Set<Integer> numbers) {
+        var result = new HashMap<Integer,String>();
         scan(text, columns, (row, fields, start, end) -> {
-            if (row == number) result[0] = text.substring(start, end);
+            if (numbers.contains(row)) result.put(row, text.substring(start, end));
         });
-        if (result[0] == null) throw new Invalid("MISSING_RECORD", number);
-        return result[0];
+        for (int number : numbers)
+            if (!result.containsKey(number)) throw new Invalid("MISSING_RECORD", number);
+        return result;
     }
 
     private static void scan(String text, int columns, RecordConsumer accept) {

@@ -110,6 +110,9 @@ class PostgresTest {
             controller.approve("many", "extra-100", "v1", quote, "Synthetic review");
             analyst.reconcile("many");
             var next = reader.list("2026-11");
+            var totals = new Reports(db, new Identity(tenant, "observer", AUDITOR)).dashboard("2026-11");
+            assertEquals("15150000.00", totals.potential());
+            assertEquals(8, totals.blockedCount());
             assertEquals(100, next.items().size());
             assertTrue(next.truncated());
             assertEquals(next, reader.list("2026-11"));
@@ -120,6 +123,53 @@ class PostgresTest {
                     select count(distinct action) from audit_event where tenant=? and actor='observer'
                     and action in ('FINDING_LIST','FINDING_READ','EVIDENCE_READ')
                     """));
+        }
+    }
+
+    @Test void reportRequiresMatchingTenantCaseAndRevision() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            writeBatch(batch, "reports");
+            new RecoveryService(db, new Identity(tenant, "loader", ADMIN)).importBatch(dir);
+            var controller = new RecoveryService(db, new Identity(tenant, "reviewer", CONTROLLER));
+            for (String id : java.util.List.of("C-A", "C-E"))
+                controller.approve("reports", id, id + "-V1", decode(batch.files().get("contracts/" + id + ".md")), "checked");
+            var user = new Identity(tenant, "reader", ANALYST);
+            new RecoveryService(db, user).reconcile("reports");
+            var items = new FindingReader(db, user).list("2026-11").items();
+            var reports = new Reports(db, user);
+            assertEquals("267500.00", reports.dashboard("2026-11").potential());
+            assertEquals(new Reports.Dashboard("2026-12","0.00","0.00","0.00",0), reports.dashboard("2026-12"));
+            String finding = items.getFirst().id().toString(), revision = items.getFirst().revisionId().toString();
+            var other = new Reports(db, new Identity("other-" + tenant, "reader", ANALYST));
+            assertThrows(SecurityException.class, () -> new Reports(db, new Identity(tenant, "loader", ADMIN)));
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class, () -> other.export(finding, revision)).code);
+            assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class,
+                    () -> reports.export(finding, items.getLast().revisionId().toString())).code);
+            var report = reports.export(finding, revision);
+            assertEquals("C-E", report.contractId());
+            assertEquals(decode(batch.files().get("contracts/C-E.md")), report.evidence().getLast().excerpt());
+            var cli = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "-cp", System.getProperty("java.class.path"), "recovery.Application", "export", finding, revision);
+            cli.environment().put("DB_URL", System.getenv("RR_TEST_DB_URL"));
+            cli.environment().put("RR_TENANT", tenant);
+            cli.environment().put("RR_ACTOR", "observer");
+            cli.environment().put("RR_ROLE", "AUDITOR");
+            cli.environment().remove("SPRING_FLYWAY_USER");
+            cli.environment().remove("SPRING_FLYWAY_PASSWORD");
+            var out = dir.resolve("report.json");
+            var process = cli.redirectOutput(out.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            try {
+                assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+                assertEquals(0, process.exitValue());
+                assertEquals(JSON.readTree(JSON.writeValueAsBytes(report)), JSON.readTree(Files.readAllBytes(out)));
+            } finally {
+                process.destroyForcibly();
+            }
+            assertEquals("2", scalar(db, "select count(*) from audit_event where tenant=? and action='FINDING_EXPORT'"));
+            assertEquals("2", scalar(db, "select count(*) from audit_event where tenant=? and action='DASHBOARD_READ'"));
         }
     }
 
@@ -582,6 +632,9 @@ class PostgresTest {
             var updated = reader.get(id);
             assertEquals("CANDIDATE", updated.status());
             assertEquals(4, updated.rowVersion());
+            var totals = new Reports(db, user).dashboard("2026-11");
+            assertEquals("100.00", totals.recovered());
+            assertEquals("0.00", totals.confirmed());
             assertEquals("RECOVERED", rest.apply(db, user, id, "rest").status());
             var lower = new FindingReview(FindingReview.Decision.CONFIRM, 4, new BigDecimal("99.99"), "review");
             assertEquals("RECONCILIATION_REQUIRED", assertThrows(Csv.Invalid.class,
@@ -658,6 +711,9 @@ class PostgresTest {
                     new java.math.BigDecimal("0.00"), "Duplicate claim");
             assertEquals("REJECTED", reject.apply(db, user, id).status());
             assertEquals("REJECTED", reader.get(id).status());
+            var dashboard = new Reports(db, user).dashboard("2026-11");
+            assertEquals("0.00", dashboard.potential());
+            assertEquals("0.00", dashboard.confirmed());
             assertEquals("1", scalar(db, "select count(*) from audit_event where tenant=? and action='FINDING_REJECTED'"));
             assertEquals("2", scalar(db, "select count(*) from finding_review where tenant=?"));
         }
