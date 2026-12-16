@@ -119,8 +119,66 @@ try {
   await card()
   await seen('Договор C-A')
   assert.equal(await page.locator('form').count(), 0)
-  assert.deepEqual(errors, [])
   console.log('PASS recovery and read-only audit')
+
+  await login('CONTROLLER')
+  await card()
+  await fill('ID платежа', 'extra-2')
+  await fill('ID распределения', 'part-2')
+  await fill('Сумма, ₽', '40000.01')
+  await fill('Основание', 'Остаток по I-extra')
+  await click('Учесть поступление')
+  await page.locator('button.row .badge.RECOVERED').waitFor()
+  await metric(1, '100000,01₽')
+  await metric(2, '100000,01₽')
+  console.log('PASS full recovery in two payments')
+
+  // Complete the original snapshot, keeping C-A and its reviewed revision unchanged.
+  await click('Тарифы')
+  for (const suffix of 'BCDEFGH') {
+    const contract = 'C-' + suffix
+    const term = JSON.parse(cli('draft', ids[0], contract, contract + '-V1', quote))
+    assert.equal(term.source.file, 'contracts/' + contract + '.md')
+    assert.equal(term.source.quote, quote)
+    await fill('Черновик JSON', JSON.stringify(term))
+    await seen(quote)
+    await fill('Основание', 'Синтетическая проверка тарифа ' + contract)
+    await click('Утвердить тариф')
+    await seen('Тариф утверждён · ' + term.termId)
+  }
+  await login('ANALYST')
+  await click('Сверка')
+  await click('Запустить сверку')
+  await seen('SUCCEEDED')
+  await click('Сводка')
+  await seen('C-E')
+  await metric(0, '150000,00₽')
+  await metric(3, '2')
+
+  await login('CONTROLLER')
+  const row = page.getByRole('button', { name: /C-E/ })
+  await row.focus()
+  await page.keyboard.press('Enter')
+  await seen('Договор C-E')
+  await page.locator('summary').last().press('Enter')
+  await seen(quote)
+  await page.getByRole('combobox', { name: /Решение/ }).selectOption('REJECT')
+  assert.equal(await page.getByLabel('Сумма, ₽').inputValue(), '0.00')
+  await fill('Основание', 'Синтетический сценарий отклонения C-E')
+  await page.getByRole('button', { name: 'Сохранить решение' }).press('Enter')
+  await row.locator('.REJECTED').waitFor()
+  await page.locator('button.row .badge.RECOVERED').waitFor()
+  const finalDownload = page.waitForEvent('download')
+  await page.getByText('Скачать JSON').click()
+  assert.deepEqual(JSON.parse(readFileSync(await (await finalDownload).path(), 'utf8')), {
+    period: '2026-11',
+    potential: '0.00',
+    confirmed: '100000.01',
+    recovered: '100000.01',
+    blockedCount: 2,
+  })
+  assert.deepEqual(errors, [])
+  console.log('PASS rejection, keyboard navigation and final dashboard export')
 } finally {
   await browser.close()
 }
