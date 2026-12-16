@@ -18,6 +18,7 @@ docker run --rm -v "$PWD/backend/pom.xml:/work/pom.xml:ro" -w /work \
           cat target/bom.json' > "$work/backend.cdx.json"
 (cd frontend && npm sbom --package-lock-only --offline --sbom-type=application --sbom-format=cyclonedx) > "$work/frontend.cdx.json"
 docker build --tag "$image" infra/postgres
+docker image inspect --format '{{.Id}}' "$image" > "$work/postgres-id.txt"
 docker run --rm --network none --entrypoint postgres "$image" --version > "$work/postgres-version.txt"
 trivy image --image-src docker --skip-version-check --disable-telemetry --format cyclonedx \
   --offline-scan --skip-java-db-update --skip-db-update --output "$work/postgres.cdx.json" "$image"

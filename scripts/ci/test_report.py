@@ -45,6 +45,19 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check({k: v for k, v in versions.items() if k != 'spring-security-web'})
 
+    def test_local_image_without_registry_purl(self):
+        path = self.folder / 'postgres.cdx.json'
+        image_id = 'sha256:' + 'a' * 64
+        expected = self.folder / 'postgres-id.txt'
+        expected.write_text(image_id)
+        root = dict(type='container', properties=[dict(name='aquasecurity:trivy:ImageID', value=image_id)])
+        write(path, dict(bomFormat='CycloneDX', specVersion='1.6', metadata=dict(component=root),
+                         components=[dict(name=k, version='1') for k in ('alpine', 'musl')]))
+        inventory(path, 'postgres')
+        expected.write_text('sha256:' + 'b' * 64)
+        with self.assertRaises(ValueError):
+            inventory(path, 'postgres')
+
     def test_release_gate(self):
         path = self.folder / 'summary.json'
         counts = {app: dict(critical=0) for app in TYPES}

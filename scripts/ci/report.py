@@ -36,8 +36,15 @@ def inventory(path, app):
         expected = set(pkg['dependencies'].items()) | set(pkg['devDependencies'].items())
         if root['purl'] != f"pkg:npm/{pkg['name']}@{pkg['version']}" or not expected <= components:
             raise ValueError('Unexpected npm dependency set')
-    elif root['type'] != 'container' or '@sha256:' not in root['purl'] or not {'alpine','musl'} <= names:
-        raise ValueError('Expected the local Alpine image with a digest')
+    else:
+        # A local Docker build can lack a registry digest and therefore a purl.
+        image_id = (path.parent / 'postgres-id.txt').read_text().strip()
+        scanned_ids = [p['value'] for p in root.get('properties', [])
+                       if p['name'] == 'aquasecurity:trivy:ImageID']
+        if (root['type'] != 'container' or not {'alpine', 'musl'} <= names
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id) or scanned_ids != [image_id]
+                or ('purl' in root and '@sha256:' not in root['purl'])):
+            raise ValueError('Expected the local Alpine image with a matching Docker image ID')
     return bom
 
 
