@@ -186,6 +186,24 @@ class CoreTest {
         assertThrows(Csv.Invalid.class, () -> Csv.excerpt(csv, 2, 4));
     }
 
+    @Test void reviewRequiresExactTypesAndNoDuplicateFields() throws Exception {
+        var request = JSON.createObjectNode().put("decision", "CONFIRM").put("expectedVersion", 0)
+                .put("confirmedAmount", "0.01").put("reason", "Checked");
+        var review = FindingReview.parse(JSON.writeValueAsBytes(request));
+        assertEquals(new BigDecimal("0.01"), review.confirmedAmount());
+        assertThrows(SecurityException.class, () -> review.apply(null,
+                new Identity("DEMO", "analyst", Identity.Role.ANALYST), "unknown"));
+        for (var bad : List.of(request.deepCopy().put("expectedVersion", "0"),
+                request.deepCopy().put("expectedVersion", -1), request.deepCopy().put("expectedVersion", 0.1),
+                request.deepCopy().put("decision", "REJECT"), request.deepCopy().put("confirmedAmount", "0.00"),
+                request.deepCopy().put("decision", "AUTO"), request.deepCopy().put("confirmedAmount", 1),
+                request.deepCopy().putNull("reason"), request.deepCopy().without("confirmedAmount")))
+            assertThrows(Csv.Invalid.class, () -> FindingReview.parse(JSON.writeValueAsBytes(bad)));
+        for (String bad : List.of("", "null", request + "{}", "{\"decision\":\"REJECT\"," + request.toString().substring(1)))
+            assertThrows(Csv.Invalid.class, () -> FindingReview.parse(bad.getBytes(StandardCharsets.UTF_8)));
+        assertThrows(Csv.Invalid.class, () -> FindingReview.parse(new byte[16_385]));
+    }
+
     @Test void roleDeniedBeforeDatabase() {
         assertThrows(SecurityException.class, () -> new FindingReader(null, new Identity("DEMO","admin",Identity.Role.ADMIN)));
         var service = new RecoveryService(null, new Identity("DEMO","admin",Identity.Role.ADMIN));

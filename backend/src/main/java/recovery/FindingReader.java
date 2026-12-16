@@ -26,8 +26,11 @@ final class FindingReader {
     private static final String CURRENT = """
             select f.id, f.current_revision, f.contract_id, f.period, c.gap, f.row_version,
                    jsonb_array_length(c.evidence->'rows') +
-                   (select count(*) from jsonb_object_keys(c.evidence->'terms')) as sources
+                   (select count(*) from jsonb_object_keys(c.evidence->'terms')) as sources,
+                   case r.decision when 'CONFIRM' then 'CONFIRMED' when 'REJECT' then 'REJECTED'
+                       else 'CANDIDATE' end as status
             from finding f join calculation c on c.tenant=f.tenant and c.id=f.current_revision
+            left join finding_review r on r.tenant=f.tenant and r.finding_id=f.id and r.revision_id=c.id
             where f.tenant=? and c.outcome='CANDIDATE'
             """;
 
@@ -35,7 +38,7 @@ final class FindingReader {
         UUID revision = row.getObject(2, UUID.class);
         var ids = IntStream.range(0, row.getInt(7)).mapToObj(i -> revision + "." + i).toList();
         return new Finding(row.getObject(1, UUID.class), revision, row.getString(3), row.getString(4),
-                row.getBigDecimal(5).toPlainString(), "RUB", "CANDIDATE", row.getLong(6), ids);
+                row.getBigDecimal(5).toPlainString(), "RUB", row.getString(8), row.getLong(6), ids);
     }
 
     FindingList list(String period) throws Exception {
@@ -52,7 +55,7 @@ final class FindingReader {
         });
     }
 
-    private static UUID uuid(String value) {
+    static UUID uuid(String value) {
         try {
             var id = UUID.fromString(value);
             require(id.toString().equals(value), "NOT_FOUND");
@@ -65,13 +68,17 @@ final class FindingReader {
     Finding get(String id) throws Exception {
         UUID key = uuid(id);
         return store.transaction(c -> {
-            try (var s = store.prepare(c, CURRENT + " and f.id=?", key); var rows = s.executeQuery()) {
-                require(rows.next(), "NOT_FOUND");
-                Finding result = finding(rows);
-                store.audit(c, "FINDING_READ", result.revisionId().toString(), UUID.randomUUID());
-                return result;
-            }
+            Finding result = current(c, key);
+            store.audit(c, "FINDING_READ", result.revisionId().toString(), UUID.randomUUID());
+            return result;
         });
+    }
+
+    Finding current(Connection c, UUID key) throws SQLException {
+        try (var s = store.prepare(c, CURRENT + " and f.id=?", key); var rows = s.executeQuery()) {
+            require(rows.next(), "NOT_FOUND");
+            return finding(rows);
+        }
     }
 
     Fragment evidence(String id) throws Exception {
