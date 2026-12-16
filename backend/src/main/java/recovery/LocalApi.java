@@ -96,8 +96,11 @@ class LocalApi {
                 reject(res, 401, new Problem("UNAUTHORIZED", "Authentication required"));
         return http.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(c -> c.disable())
+                .headers(h -> h.contentSecurityPolicy(c -> c.policyDirectives(
+                        "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'")))
                 .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/imports", "/api/v1/runs", APPROVAL, REVIEW, RECOVERIES))
                 .authorizeHttpRequests(a -> a
+                        .requestMatchers(HttpMethod.GET, "/index.html", "/app.js", "/app.css").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")

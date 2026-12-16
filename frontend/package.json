@@ -1,0 +1,22 @@
+{
+  "name": "recovery-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && esbuild src/main.tsx --bundle --minify --outdir=dist --entry-names=app && cp index.html dist/",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "0.577.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.63.0",
+    "typescript": "6.0.3"
+  }
+}
