@@ -17,4 +17,4 @@
 
 T01 import invalid row atomic; T02 same snapshot rerun; T03 version coverage; T04 approve required; T05 incomplete coverage; T06 correct gap vs golden; T07 invoice/payment distinctions and excluded statuses; T08 evidence hash and revision; T09 ambiguous/injection extraction; T10 scoped tool and cap; T11 unauthorized/stale review; T12 duplicate/over-cap recovery; T13 separate metrics and evidence export; T14 cross-tenant read/write denied. NFR load and restore separately. Expected states in fixtures/expected.csv; see [M1 execution report](04-m1-report.md) for the completed M1 regression and remaining scope.
 
-See the [M2 acceptance report](05-m2-report.md) for T11–14, concurrent allocations, the browser workflow and a same-cluster restore check. T09–10 remain scheduled for M3.
+See the [M2 acceptance report](05-m2-report.md) for T11–14, concurrent allocations, the browser workflow and a same-cluster restore check. See the [M3 evaluation report](06-m3-report.md) for T09–10, source validation, abstention and mock investigation results.
