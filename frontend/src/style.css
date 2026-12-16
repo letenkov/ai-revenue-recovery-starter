@@ -1,0 +1,138 @@
+:root {
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  color: #172e35; background: #f3f6f7; --muted: #60737c; --line: #dde5e8;
+  --ink: #102c34; --teal: #00765e; --mint: #65e4bc;
+}
+* { box-sizing: border-box }
+body,h1,h2,h3,p { margin: 0 }
+h1,h2,h3,strong { letter-spacing: -.025em }
+h1 { font-size: 32px; line-height: 1.2 }
+h2 { font-size: 21px }
+p,small { color: var(--muted); overflow-wrap: anywhere }
+small { font-size: 13px }
+svg { width: 18px; height: 18px; flex: none; vertical-align: middle }
+button,a,input,select,textarea { font: inherit; color: inherit; border-radius: 9px }
+a,button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; font-size: 14px; cursor: pointer; font-weight: 600 }
+button { background: var(--teal); color: white; border: 0; min-height: 44px; padding: 10px 18px }
+button:hover { background: #005947 }
+button:disabled,fieldset:disabled button { cursor: wait; opacity: .6 }
+a { color: var(--teal); text-decoration: none }
+a:hover { text-decoration: underline }
+.secondary,input,select,textarea { color: var(--ink); background: white; border: 1px solid #d5dfe2; min-width: 0; min-height: 44px; padding: 10px 13px }
+.secondary:hover { background: #e8f4ef }
+input[type=file] { max-width: 100% }
+textarea { resize: vertical }
+:focus-visible { outline: 3px solid #28b999; outline-offset: 2px }
+fieldset,.stack,label,.panel,.empty { display: grid; gap: 18px; min-width: 0 }
+fieldset { border: 0; margin: 0; padding: 0 }
+label { gap: 7px; font-size: 14px; font-weight: 600 }
+input,select,textarea { font-size: 15px; font-weight: 400 }
+[role=alert],.success { padding: 13px; border-radius: 9px; font-size: 14px; margin-block: 12px }
+[role=alert] { background: #fff0ef; color: #9f332b }
+.success { background: #d3f6e5; color: #055943 }
+.brand,.demo,.account,.tools,.notes,.filters,header,nav button,.metric div,.row span,.welcome form small { display: flex; align-items: center; gap: 10px }
+.brand { color: white; font-size: 18px; font-weight: 650; letter-spacing: -.55px; white-space: nowrap }
+.brand i { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--mint); color: var(--ink) }
+.brand svg { width: 23px; height: 23px }
+.welcome { display: grid; min-height: 100dvh; place-items: center; padding: 5vw; background: radial-gradient(ellipse at 30% 65%, #d7eee7, transparent 62%),#eef3f6 }
+.welcome article { display: grid; grid-template-columns: 1fr 1fr; width: min(100%, 990px); background: white; border-radius: 24px; box-shadow: 0 25px 65px #103d3b1a; overflow: hidden }
+.cover { background: radial-gradient(ellipse at 95% 95%, #0c6557, transparent 67%),var(--ink); color: white; padding: 46px; position: relative; min-height: 540px }
+.cover small { color: var(--mint); letter-spacing: .14em; font-weight: 600; font-size: 11px }
+.cover h1 { font-size: clamp(36px,4vw,54px); line-height: 1.04; margin: 13px 0 20px; letter-spacing: -.045em }
+.cover p { color: #c4d9d9; max-width: 330px; line-height: 1.65 }
+.cover>div+div { margin-top: 68px }
+.cover>svg { position: absolute; width: 100%; height: auto; bottom: -7%; left: 0 }
+.welcome form { padding: clamp(28px,5vw,68px); align-self: center }
+.demo { font-size: 12px; color: var(--teal); font-weight: 600 }
+.welcome h2 { font-size: 30px; margin: 32px 0 5px }
+.welcome label { margin: 28px 0 18px }
+.welcome button { width: 100%; min-height: 48px; font-size: 16px }
+.welcome form small { margin-top: 22px; font-size: 12px }
+.shell { min-height: 100dvh; display: grid; grid-template-columns: 246px minmax(0,1fr) }
+aside { display: flex; flex-direction: column; padding: 30px 18px; background: var(--ink); color: white; gap: 48px }
+aside .brand,.account { padding-inline: 5px }
+nav { display: grid; gap: 7px }
+aside button { background: transparent; color: #c4d6db; justify-content: start; font-size: 15px; font-weight: 500; gap: 13px }
+aside button:hover { background: #ffffff10 }
+nav [aria-current] { color: var(--mint); background: #22474c }
+.account { margin-top: auto; justify-content: space-between; border-top: 1px solid #ffffff20; padding-top: 21px }
+.account small { display: block; color: #a6c4ca; font-size: 11px; letter-spacing: .1em }
+.shell main { padding: 36px clamp(22px,4vw,72px); max-width: 1560px; width: 100%; margin-inline: auto }
+header,.notes { justify-content: space-between; flex-wrap: wrap }
+header { margin-bottom: 30px }
+header small { font-size: 11px; letter-spacing: .1em; font-weight: 600; color: var(--teal) }
+header h1 { margin-top: 4px }
+.metrics,.detail { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px }
+.metric,.panel { background: white; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 2px 3px #1e3e4704 }
+.metric { padding: 21px; overflow-wrap: anywhere }
+.metric div { color: #51646a; font-weight: 500; font-size: 14px }
+.metric svg,.panel>svg { color: var(--teal); background: #e3f6ee; width: 33px; height: 33px; padding: 7px; border-radius: 10px }
+.metric:first-child { background: var(--ink); color: white; border-color: var(--ink) }
+.metric:first-child div { color: #e6f4f3 }
+.metric:first-child svg { background: #234e4f; color: var(--mint) }
+.metric:last-child svg { background: #fff1dc; color: #a9640b }
+.metric strong { font-size: clamp(21px,1.95vw,32px); display: block; margin-top: 17px; font-variant-numeric: tabular-nums }
+.notes { margin: 16px 0 29px }
+.panel { padding: 26px; align-content: start; overflow-wrap: anywhere }
+.filters { flex-wrap: wrap }
+.filters h2 { margin-right: auto }
+sup { font-size: 13px; color: var(--teal) }
+.search { position: relative }
+.search svg { position: absolute; left: 10px; top: 13px; color: var(--muted) }
+.search input { padding-left: 35px; width: 190px }
+.row { display: grid; grid-template-columns: 1fr 1.25fr 1.2fr .8fr 20px; gap: 12px; align-items: center; width: 100%; background: white; text-align: left; color: inherit; padding: 18px 14px; border-radius: 8px; overflow-wrap: anywhere }
+.row+.row { margin-top: -14px }
+.row.head { padding-block: 12px; color: var(--muted); background: #f5f7f8; font-size: 13px }
+button.row:hover { background: #eef9f4 }
+.row svg { color: var(--muted) }
+.badge { justify-self: start; border-radius: 20px; padding: 5px 10px; font-size: 12px; color: #06634f; background: #def7ec; font-weight: 600 }
+.CANDIDATE { color: #845008; background: #fff0d3 }
+.REJECTED { color: #82403c; background: #ffece9 }
+.empty { padding: 42px 0; place-items: center; gap: 10px; text-align: center }
+.empty svg { width: 36px; height: 36px; color: #66878a }
+.narrow { max-width: 670px }
+.detail { grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); align-items: start }
+details { border-top: 1px solid var(--line); padding-top: 12px }
+summary { cursor: pointer; color: var(--teal) }
+blockquote { background: #f4f7f7; padding: 14px; margin: 12px 0; border-left: 3px solid var(--teal); white-space: pre-wrap }
+@media(max-width:1220px){.metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }}
+@media(max-width:1000px){
+  .shell { display: block }
+  aside { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 20px; flex-wrap: wrap }
+  nav { display: flex }
+  .account { border: 0; padding: 0; margin: 0; font-size: 13px }
+  aside button { padding: 10px }
+  .detail { grid-template-columns: 1fr }
+  .cover { padding: 30px }
+}
+@media(max-width:740px){
+  .welcome article { grid-template-columns: 1fr }
+  .cover { min-height: auto; overflow: hidden; padding: 26px }
+  .cover>div+div { margin-top: 26px }
+  .cover p,.cover small { display: none }
+  .cover h1 { margin: 0; font-size: 29px }
+  .cover>svg { width: 50%; left: auto; right: 0 }
+  .welcome h2 { margin-top: 14px; font-size: 25px }
+  .brand { font-size: 15px; gap: 6px }
+  .account { gap: 4px }
+  .account button { padding: 6px }
+  aside { padding: 12px }
+  nav { order: 3; width: 100% }
+  nav button { flex: 1; justify-content: center }
+  .shell main { padding: 24px 14px }
+  header { margin-bottom: 18px }
+  h1 { font-size: 26px }
+  .panel { padding: 16px }
+  .metrics { gap: 9px }
+  .metric { padding: 13px }
+  .metric div { font-size: 12px; gap: 6px }
+  .metric svg { width: 21px; height: 21px; padding: 2px }
+  .metric strong { font-size: 18px; margin-top: 10px }
+  .filters>* { width: 100% }
+  .search input { width: 100% }
+  .row.head { display: none }
+  .row { grid-template-columns: 1fr auto; border-top: 1px solid var(--line); padding-inline: 0 }
+  .row>svg { display: none }
+  .row .badge { justify-self: end; max-width: 123px }
+  .row>span:last-of-type { justify-self: end }
+}

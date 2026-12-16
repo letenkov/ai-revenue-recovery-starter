@@ -20,9 +20,10 @@ public class Application {
 
     public static void main(String[] args) {
         try {
-            if (args.length == 1 && args[0].equals("serve-local")) {
+            if (args.length == 1 && (args[0].equals("serve-local") || args[0].equals("serve-container"))) {
+                String address = args[0].equals("serve-container") ? "0.0.0.0" : "127.0.0.1";
                 SpringApplication.run(Application.class, "--spring.main.web-application-type=servlet",
-                        "--server.address=127.0.0.1", "--server.ssl.enabled=true",
+                        "--server.address=" + address, "--server.ssl.enabled=true",
                         "--spring.flyway.enabled=false");
                 return;
             }

@@ -1,0 +1,38 @@
+x-java: &java
+  image: maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e
+  entrypoint: ["java", "-jar", "/app.jar"]
+  user: "${RR_UID}:${RR_GID}"
+
+services:
+  migrate:
+    <<: *java
+    command: ["migrate"]
+    volumes:
+      - ./.rr-local/app.jar:/app.jar:ro
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/revenue_recovery
+      DB_USER: rr_migrator
+      DB_PASSWORD: ${MIGRATOR_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+  web:
+    <<: *java
+    command: ["serve-container"]
+    volumes:
+      - ./.rr-local/app.jar:/app.jar:ro
+      - ./.rr-local/server.p12:/server.p12:ro
+      - ./frontend/dist:/ui:ro
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/revenue_recovery
+      DB_USER: app
+      DB_PASSWORD: ${DB_PASSWORD}
+      RR_API_IDENTITIES: ${RR_API_IDENTITIES:?Missing demo identities}
+      SERVER_SSL_KEY_STORE: file:/server.p12
+      SERVER_SSL_KEY_STORE_PASSWORD: ${RR_TLS_PASSWORD}
+      SPRING_WEB_RESOURCES_STATIC_LOCATIONS: file:/ui/
+    ports:
+      - "127.0.0.1:${RR_UI_PORT:-8443}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
