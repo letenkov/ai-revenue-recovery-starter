@@ -4,7 +4,9 @@
 
 ## Состояние проекта
 
-- [M4.1 · RA-01](docs/01-project/13-m4-plan.md). Приёмка M3 и строгая проверка прошли локально. В трёх SBOM нет HIGH и CRITICAL. Проверки [PR #19](https://github.com/letenkov/ai-revenue-recovery-starter/pull/19) прошли до обновления gosu. Для новой ветки осталось подтвердить результат в GitHub Actions.
+- [M4.2 · RA-12](docs/01-project/13-m4-plan.md). Восстановление синтетики на отдельном экземпляре PostgreSQL прошло локально за 11,476 с. Возраст снимка составил 1,559 с. [Инструкция](docs/06-operations/03-runbook.md).
+
+- [M4.1 · RA-01](docs/01-project/13-m4-plan.md). Приёмка M3 и строгая проверка прошли локально. В трёх SBOM нет HIGH и CRITICAL. После обновления gosu прошли [проверки PR #20](https://github.com/letenkov/ai-revenue-recovery-starter/pull/20) и строгая проверка его отчётов.
 
 - [Локальный HTTPS API](backend/README.md#локальный-api-m2) принимает POST /api/v1/imports и POST /api/v1/runs. Статус доступен через GET /api/v1/jobs/{jobId}. [План и результаты M2](docs/01-project/11-m2-plan.md).
 - [Документы M2.3](backend/README.md#документы-m23) загружаются в снимке. Контролёр выбирает цитату через CLI и подтверждает через POST /api/v1/contract-terms/{termId}/approval.
@@ -25,6 +27,6 @@
 1. Для [повтора регрессии M1](README.md#регрессия-m1) выполнить `./scripts/test_postgres.sh` и `./scripts/verify_m1.sh`.
 2. Для [повтора приёмки M2](README.md#приёмка-m2-без-ai) выполнить `./scripts/verify_m2.sh`. Включает регрессию M1.
 3. Для [повтора приёмки M3](README.md#приёмка-m3) выполнить `./scripts/verify_m3.py`. Включает регрессию M2 и оценку имитаций.
-4. **M4, RA-01/12/13.** Проверить обновлённый образ в CI на GitHub, затем проверить восстановление на отдельном экземпляре, нагрузку и готовность к пилоту. RA-14 оставить за пределами пилота.
+4. **M4, RA-01/12/13.** Подтвердить RA-12 в CI, провести нагрузочную проверку и оценить готовность к пилоту. RA-14 оставить за пределами пилота.
 
 [Подробный план MVP](docs/01-project/10-mvp-plan.md) · [Backlog](docs/01-project/05-backlog.md) · [Открытые решения](docs/01-project/06-decisions.md)
