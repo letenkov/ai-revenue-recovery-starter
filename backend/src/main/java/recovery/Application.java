@@ -46,11 +46,18 @@ public class Application {
                         "invoices", accounts.stream().mapToInt(a -> a.invoices.size()).sum())));
                 return;
             }
-            try (var context = SpringApplication.run(Application.class, "--spring.flyway.enabled=false")) {
+            boolean exporting = args.length == 3 && args[0].equals("export");
+            String[] options = exporting
+                    ? new String[]{"--spring.flyway.enabled=false", "--logging.level.root=OFF", "--spring.main.banner-mode=off"}
+                    : new String[]{"--spring.flyway.enabled=false"};
+            try (var context = SpringApplication.run(Application.class, options)) {
                 var db = context.getBean(DataSource.class);
                 requireRuntime(db);
                 var service = new RecoveryService(db, identity);
-                if (args.length == 2 && args[0].equals("import")) {
+                if (exporting) {
+                    var report = new Reports(db, identity).export(args[1], args[2]);
+                    System.out.println(Snapshot.JSON.writeValueAsString(report));
+                } else if (args.length == 2 && args[0].equals("import")) {
                     System.out.println(service.importBatch(Path.of(args[1])));
                 } else if (args.length == 4 && args[0].equals("inspect")) {
                     System.out.println(Snapshot.JSON.writeValueAsString(service.inspect(args[1], args[2], args[3])));

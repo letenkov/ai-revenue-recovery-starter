@@ -9,7 +9,7 @@ import static recovery.Identity.Role.*;
 import static recovery.Snapshot.*;
 
 final class FindingReader {
-    private final RecoveryService store;
+    final RecoveryService store;
 
     FindingReader(DataSource db, Identity user) {
         if (!Set.of(ANALYST, CONTROLLER, AUDITOR).contains(user.role()))
@@ -128,7 +128,7 @@ final class FindingReader {
         });
     }
 
-    private Fragment fragment(Connection c, String id, int index, Evidence evidence) throws SQLException {
+    Fragment fragment(Connection c, String id, int index, Evidence evidence) throws SQLException {
         // Stable ordering for existing JSONB revisions: logical CSV records, then terms by version.
         int count = evidence.rows().size();
         require(index < count + evidence.terms().size(), "NOT_FOUND");

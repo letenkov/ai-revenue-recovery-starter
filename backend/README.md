@@ -228,6 +228,31 @@ request_job "$analyst_token" "$api/findings/$finding_id" | python3 -m json.tool
 
 Для запроса нужны роль CONTROLLER, Idempotency-Key, уникальный allocationId, paymentId, положительная сумма строкой с двумя десятичными знаками, expectedVersion и непустое основание. Конфликт ключа, версии, повтор allocationId и отсутствие подтверждения дают 409. Ненайденный платёж или дело другого клиента дают 404. При превышении остатка платежа или подтверждённой суммы сервер вернёт 422.
 
+### Сводка и экспорт
+
+После двух поступлений из примера выше сохраните сводку за месяц оказания услуг и расчёт из ранее открытой карточки C-A. Выполните в том же терминале с реквизитами приложения.
+
+```sh
+request_job "$analyst_token" "$api/dashboard?period=2026-11" > "$tls_dir/dashboard.json"
+python3 -m json.tool "$tls_dir/dashboard.json"
+revision_id=$(printf '%s' "$card" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revisionId"])')
+RR_TENANT=DEMO RR_ACTOR=local-analyst RR_ROLE=ANALYST java -jar "$jar" export "$finding_id" "$revision_id" > "$tls_dir/card.json"
+python3 -m json.tool "$tls_dir/card.json"
+```
+
+На чистом стенде с согласованным тарифом только для C-A ожидайте следующие значения.
+
+| Поле сводки | Значение | Как проверить |
+|---|---:|---|
+| `potential` | "0.00" | По C-A уже принято решение |
+| `confirmed` | "100000.01" | Сумма, которую подтвердил контролёр |
+| `recovered` | "100000.01" | Два поступления по делу, 60000.00 и 40000.01 |
+| `blockedCount` | 7 | Для остальных семи договоров расчёт заблокирован |
+
+Суммы указаны в рублях без НДС. Не складывайте показатели. Поступления относятся к месяцу услуг независимо от даты платежа. Сводка учитывает все дела, даже если список обрезан до 100 строк.
+
+В `card.json` проверьте исходную разницу `117500.00`, формулу, версию правила, хеши, строки CSV и цитату с указанием источника. Экспорт отражает расчёт до решения и поступлений. Для повторной выгрузки после пересчёта используйте сохранённую пару идентификаторов. Доступны роли ANALYST, CONTROLLER и AUDITOR. В CLI клиента и роль задаёт доверенный локальный процесс.
+
 ### Завершение проверки API
 
 После проверки остановите сервер и удалите временный архив и сертификат.
@@ -246,6 +271,7 @@ unset token controller_token controller_digest analyst_token digest analyst_dige
 | POST /api/v1/contract-terms/{termId}/approval | CONTROLLER, автор черновика | 200, termId и APPROVED |
 | GET /api/v1/jobs/{jobId} | ADMIN для импорта, ANALYST для расчёта, AUDITOR для обоих | 200, id, status и correlationId |
 | POST /api/v1/findings/{findingId}/review | CONTROLLER | 200, карточка с решением и новой rowVersion |
+| GET /api/v1/dashboard?period=YYYY-MM | ANALYST, CONTROLLER, AUDITOR | 200, сводка за месяц |
 | POST /api/v1/findings/{findingId}/recoveries | CONTROLLER | 200, карточка после учёта поступления |
 | GET /api/v1/findings?period=YYYY-MM | ANALYST, CONTROLLER, AUDITOR | 200, items и truncated |
 | GET /api/v1/findings/{findingId} | ANALYST, CONTROLLER, AUDITOR | 200, карточка с revisionId и evidenceIds |

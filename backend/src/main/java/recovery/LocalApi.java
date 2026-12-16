@@ -31,6 +31,7 @@ import java.util.*;
 @DependsOnDatabaseInitialization
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 class LocalApi {
+    private static final String DASHBOARD = "/api/v1/dashboard";
     private static final String FINDINGS = "/api/v1/findings";
     private static final String CARD = FINDINGS + "/{findingId}";
     private static final String RECOVERIES = CARD + "/recoveries";
@@ -101,7 +102,7 @@ class LocalApi {
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
                         .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW, RECOVERIES).hasRole("CONTROLLER")
-                        .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE)
+                        .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE, DASHBOARD)
                             .hasAnyRole("ANALYST", "CONTROLLER", "AUDITOR")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized)
@@ -200,12 +201,22 @@ class LocalApi {
         return review.apply(db, principal.getAttribute("identity"), findingId);
     }
 
+    private static String period(HttpServletRequest request) {
+        String[] periods = request.getParameterValues("period");
+        Snapshot.require(periods != null && periods.length == 1 && request.getParameterMap().size() == 1, "PERIOD");
+        return periods[0];
+    }
+
+    @GetMapping(DASHBOARD)
+    Reports.Dashboard dashboard(HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        return new Reports(db, principal.getAttribute("identity")).dashboard(period(request));
+    }
+
     @GetMapping(FINDINGS)
     FindingReader.FindingList findings(HttpServletRequest request,
             @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
-        String[] periods = request.getParameterValues("period");
-        Snapshot.require(periods != null && periods.length == 1 && request.getParameterMap().size() == 1, "PERIOD");
-        return new FindingReader(db, principal.getAttribute("identity")).list(periods[0]);
+        return new FindingReader(db, principal.getAttribute("identity")).list(period(request));
     }
 
     @GetMapping(CARD)
