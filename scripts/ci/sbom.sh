@@ -20,6 +20,7 @@ docker run --rm -v "$PWD/backend/pom.xml:/work/pom.xml:ro" -w /work \
 docker build --tag "$image" infra/postgres
 docker image inspect --format '{{.Id}}' "$image" > "$work/postgres-id.txt"
 docker run --rm --network none --entrypoint postgres "$image" --version > "$work/postgres-version.txt"
+docker run --rm --network none --entrypoint gosu "$image" --version > "$work/gosu-version.txt"
 trivy image --image-src docker --skip-version-check --disable-telemetry --format cyclonedx \
   --offline-scan --skip-java-db-update --skip-db-update --output "$work/postgres.cdx.json" "$image"
 python3 scripts/ci/report.py prepare "$work"

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from report import ROOT, gate, inventory, TYPES, write
+from report import ROOT, check_gosu_scan, gate, inventory, record_gosu_version, TYPES, write
 
 
 class InventoryTest(unittest.TestCase):
@@ -57,6 +57,24 @@ class InventoryTest(unittest.TestCase):
         expected.write_text('sha256:' + 'b' * 64)
         with self.assertRaises(ValueError):
             inventory(path, 'postgres')
+
+    def test_archive_version_requires_matching_toolchain(self):
+        gosu = {'name': 'github.com/tianon/gosu', 'bom-ref': 'original'}
+        components = [gosu, dict(name='stdlib', version='v1.27.5')]
+        record_gosu_version(components, '1.20 (go1.27.5 on linux/amd64; gc)')
+        self.assertEqual(gosu['purl'], 'pkg:golang/github.com/tianon/gosu@v1.20.0')
+        self.assertEqual(gosu['bom-ref'], 'original')
+        with self.assertRaises(ValueError):
+            record_gosu_version(components, '1.20 (go1.24.6 on linux/amd64; gc)')
+        with self.assertRaises(ValueError):
+            record_gosu_version(components, '1.21 (go1.27.5 on linux/amd64; gc)')
+
+    def test_gosu_scan_coverage(self):
+        check_gosu_scan([dict(Type='gobinary', Target='usr/local/bin/gosu')])
+        for result in (dict(Type='alpine', Target='usr/local/bin/gosu'),
+                       dict(Type='gobinary', Target='usr/local/bin/other')):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                check_gosu_scan([result])
 
     def test_release_gate(self):
         path = self.folder / 'summary.json'
