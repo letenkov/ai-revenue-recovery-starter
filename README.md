@@ -103,6 +103,10 @@ python3 scripts/verify_fixtures.py
 
 Команда проверяет расчёт метрик и запускает регрессию M2 с оценкой локальных имитаций. После успешной проверки Chrome и восстановления PostgreSQL появляется строка `PASS: M3 synthetic acceptance`. Файл `.rr-local/m3-evaluation.json` содержит результаты последнего успешного запуска, включая хеши, размеры выборок, точность, полноту и время выполнения. При ошибке предыдущий файл сохраняется. Проверяйте код завершения. [Методика](docs/04-ai/04-evals.md) · [Отчёт M3](docs/07-quality/06-m3-report.md).
 
+## CI и состав зависимостей
+
+[GitHub Actions](.github/workflows/ci.yml) проверяет PR в main и изменения main. [Инструкция для локального запуска](docs/06-operations/02-cicd.md) описывает линтеры, проверку OpenAPI, секретов и полную регрессию. Скрипт `./scripts/ci/sbom.sh` создаёт три перечня компонентов CycloneDX и отчёты Trivy в `artifacts/ci/`. Для строгой проверки выполните `python3 scripts/ci/report.py gate artifacts/ci`. [Результаты и ограничения M4](docs/01-project/13-m4-plan.md).
+
 ## Локальный PostgreSQL
 
 Compose запускает только PostgreSQL. Для ручной работы с CLI и API дополнительно установите JDK 21 с keytool. Для Maven Wrapper нужны curl, unzip и shasum. Выполняйте команды из корня проекта.

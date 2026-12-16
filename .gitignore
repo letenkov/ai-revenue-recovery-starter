@@ -12,3 +12,5 @@ __pycache__/
 .DS_Store
 real-data/
 /.rr-local/
+
+/artifacts/ci/
