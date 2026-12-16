@@ -84,8 +84,8 @@ case "${1:-up}" in
       'Ежемесячная стоимость 150000.00 RUB включает 100 принятых заявок. Каждая принятая заявка сверх лимита оплачивается по 2500.00 RUB.' \
       'Синтетический пример C-A для демонстрации интерфейса'
     demo_cli ANALYST run DEMO-2026-11 ;;
-  inspect|draft)
+  inspect|draft|extract)
     compose exec -T -e RR_TENANT=DEMO -e RR_ACTOR=demo-controller -e RR_ROLE=CONTROLLER \
       -e LOGGING_LEVEL_ROOT=OFF web java -jar /app.jar "$@" ;;
-  *) echo "Usage: $0 up|down|demo|inspect ...|draft ..." >&2; exit 2 ;;
+  *) echo "Usage: $0 up|down|demo|inspect ...|draft ...|extract ..." >&2; exit 2 ;;
 esac

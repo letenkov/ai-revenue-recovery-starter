@@ -104,6 +104,7 @@ class LocalApi {
                         .requestMatchers(HttpMethod.GET, "/api/v1/jobs/{jobId}").hasAnyRole("ADMIN", "AUDITOR", "ANALYST")
                         .requestMatchers(HttpMethod.POST, "/api/v1/imports").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/runs").hasRole("ANALYST")
+                        .requestMatchers(HttpMethod.GET, APPROVAL).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW, RECOVERIES).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE, DASHBOARD)
                             .hasAnyRole("ANALYST", "CONTROLLER", "AUDITOR")
@@ -143,16 +144,17 @@ class LocalApi {
                 Snapshot.JSON.writeValueAsBytes(run)));
     }
 
+    @GetMapping(APPROVAL)
+    RecoveryService.ApprovalStatus approvalStatus(@PathVariable String termId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        Snapshot.require(request.getParameterMap().isEmpty(), "QUERY");
+        return new RecoveryService(db, principal.getAttribute("identity")).approvalStatus(FindingReader.uuid(termId));
+    }
+
     @PostMapping(value = APPROVAL, consumes = MediaType.APPLICATION_JSON_VALUE)
     Map<String,String> approve(@PathVariable String termId, HttpServletRequest request,
             @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
-        UUID id;
-        try {
-            id = UUID.fromString(termId);
-        } catch (IllegalArgumentException ex) {
-            throw new Csv.Invalid("NOT_FOUND", 0);
-        }
-        Snapshot.require(id.toString().equals(termId), "NOT_FOUND");
+        UUID id = FindingReader.uuid(termId);
         var bytes = request.getInputStream().readNBytes(16_385);
         Snapshot.require(bytes.length <= 16_384, "APPROVAL_SIZE");
         com.fasterxml.jackson.databind.JsonNode body;

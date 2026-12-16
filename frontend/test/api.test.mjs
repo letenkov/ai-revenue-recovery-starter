@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { money, amount, draft, client } from '../src/api.ts'
+import { money, amount, draft, extraction, client } from '../src/api.ts'
 
 test('exact RUB display and input without floating point', () => {
   assert.equal(money('90071992547409999.01'), '90 071 992 547 409 999,01 ₽')
@@ -22,4 +22,17 @@ test('token stays in headers and conflict shows correlation ID', async (t) => {
     return Response.json({ message: 'STALE_VERSION', correlationId: 'trace' }, { status: 409 })
   })
   await assert.rejects(client('demo')('runs', { period: '2026-11' }, 'retry'), /STALE_VERSION.*trace/)
+})
+
+test('abstention cannot expose the approval form even with an attached draft', () => {
+  const d = {
+    termId: '00000000-0000-0000-0000-000000000001',
+    expectedVersion: 0,
+    source: { file: 'a', quote: 'q' },
+  }
+  const proposal = { needs_review: true, ambiguities: ['REGISTER_MISMATCH'] }
+  const text = JSON.stringify({ model: 'fixture-v1', proposal, draft: d })
+  assert.match(extraction(text).warning, /реестром/)
+  assert.equal(draft(text), undefined)
+  assert.equal(draft(JSON.stringify({ ...d, proposal })), undefined)
 })

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AI Revenue Recovery API (draft)
-  version: 0.1.0
+  version: 0.2.0
   description: Initial endpoints. Import snapshot archive is bounded and validated;
     final document management and export endpoints to be specified in M1/M2.
 servers:
@@ -412,6 +412,25 @@ paths:
             schema:
               $ref: '#/components/schemas/Recovery'
   /api/v1/contract-terms/{termId}/approval:
+    get:
+      operationId: getTermApprovalStatus
+      description: Only the draft author with CONTROLLER role may read the approval status of its version in this snapshot.
+      parameters:
+      - name: termId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Draft source and approval status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TermApprovalStatus'
+        '401': {description: Authentication required}
+        '403': {description: Controller role required}
+        '404': {description: Draft not found}
+        '422': {description: Unexpected query parameter}
     post:
       operationId: approveTerm
       responses:
@@ -674,6 +693,19 @@ components:
       - amount
       - expectedVersion
       - reason
+      additionalProperties: false
+    TermApprovalStatus:
+      type: object
+      properties:
+        termId: {type: string, format: uuid}
+        snapshotId: *id001
+        period: *id001
+        contractId: *id001
+        versionId: *id001
+        document: *id001
+        quote: *id001
+        status: {type: string, enum: [PENDING, APPROVED]}
+      required: [termId, snapshotId, period, contractId, versionId, document, quote, status]
       additionalProperties: false
     TermApproval:
       type: object

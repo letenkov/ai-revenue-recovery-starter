@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, FileUp, FileCheck2, Search, Play, CheckCircle } from 'lucide-react'
 import {
+  ApiError,
   amount,
   draft,
+  extraction,
   money,
   uuid,
   type Api,
@@ -67,54 +69,141 @@ function reason() {
   )
 }
 
+type Approval = {
+  termId: string
+  snapshotId: string
+  period: string
+  contractId: string
+  versionId: string
+  document: string
+  quote: string
+  status: 'APPROVED' | 'PENDING'
+}
+
+function TermReview({
+  api,
+  item,
+  proposal,
+}: {
+  api: Api
+  item: NonNullable<ReturnType<typeof draft>>
+  proposal: ReturnType<typeof extraction>
+}) {
+  const path = 'contract-terms/' + item.id + '/approval'
+  const [record, setRecord] = useState<Approval>()
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    let active = true
+    setError('')
+    api<Approval>(path)
+      .then((value) => {
+        if (active) setRecord(value)
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : 'Не удалось проверить статус тарифа.')
+      })
+    return () => {
+      active = false
+    }
+  }, [api, path, retry])
+
+  if (error)
+    return (
+      <>
+        <p role="alert">{error}</p>
+        <button className="secondary" onClick={() => setRetry((n) => n + 1)}>
+          Проверить ещё раз
+        </button>
+      </>
+    )
+  if (!record) return <p role="status">Проверяем статус тарифа…</p>
+  const label = [record.snapshotId, record.contractId, record.versionId].join(' · ')
+  if (
+    record.termId !== item.id ||
+    record.document !== item.file ||
+    record.quote !== item.quote ||
+    (proposal?.label && proposal.label !== label) ||
+    !['PENDING', 'APPROVED'].includes(record.status)
+  )
+    return <p role="alert">Данные не совпадают с черновиком на сервере. Проверьте исходный JSON.</p>
+
+  if (record.status === 'APPROVED')
+    return (
+      <div className="stack" role="status">
+        <strong>{label}</strong>
+        <p className="success">
+          {saved ? 'Тариф утверждён' : 'Тариф уже утверждён'} · {item.id}
+        </p>
+        <p>
+          Если после утверждения сверка ещё не запускалась, попросите аналитика открыть раздел «Сверка» и
+          запустить расчёт за {record.period} для снимка {record.snapshotId}.
+        </p>
+      </div>
+    )
+
+  return (
+    <div className="stack">
+      <strong>{label} · Ожидает утверждения</strong>
+      <small>
+        {record.document} · {item.id} · версия {item.version}
+      </small>
+      {proposal?.terms && (
+        <>
+          <strong>Предложение mock</strong>
+          <small>SHA-256 · {proposal.hash}</small>
+          <p>{proposal.terms}</p>
+          <blockquote>{proposal.dates}</blockquote>
+        </>
+      )}
+      <blockquote>{record.quote}</blockquote>
+      <Action
+        submit={async (data) => {
+          try {
+            await api(path, { expectedVersion: item.version, reason: field(data, 'reason') })
+            setSaved(true)
+          } catch (e) {
+            // Another tab or another draft of the same version won the race.
+            if (!(e instanceof ApiError && e.status === 409 && e.detail === 'ALREADY_APPROVED')) throw e
+          }
+          setRecord({ ...record, status: 'APPROVED' })
+        }}
+      >
+        {reason()}
+        <button>Утвердить тариф</button>
+      </Action>
+    </div>
+  )
+}
+
 export function Terms({ api }: { api: Api }) {
   const [text, setText] = useState('')
-  const [approved, setApproved] = useState('')
   const item = draft(text)
+  const proposal = extraction(text)
   return (
     <section className="panel narrow">
       <FileCheck2 />
       <h2>Проверка тарифа</h2>
       <p>
-        Сверьте даты и ставку с договором через inspect. Вставьте полный JSON из команды draft. Цитата ниже
-        взята из вставленного текста.
+        Вставьте JSON из команды extract или draft. Сверьте данные с выводом inspect и оригиналом договора до
+        утверждения.
       </p>
-      {approved && <p className="success">Тариф утверждён · {approved}</p>}
-      <Action
-        submit={async (data) => {
-          if (!item) return
-          await api('contract-terms/' + item.id + '/approval', {
-            expectedVersion: item.version,
-            reason: field(data, 'reason'),
-          })
-          setApproved(item.id)
-          setText('')
-        }}
-      >
-        <label>
-          Черновик JSON
-          <textarea
-            required
-            rows={4}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value)
-              setApproved('')
-            }}
-          />
-        </label>
-        {text && !item && <p role="alert">Проверьте JSON черновика.</p>}
-        {item && (
-          <div key={item.id} className="stack">
-            <small>
-              {item.file} · {item.id} · версия {item.version}
-            </small>
-            <blockquote>{item.quote}</blockquote>
-            {reason()}
-            <button>Утвердить тариф</button>
-          </div>
-        )}
-      </Action>
+      <label>
+        <span id="draft-label">Черновик JSON</span>
+        <textarea
+          aria-labelledby="draft-label"
+          rows={4}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+      </label>
+      {text && !item && (
+        <p role="alert">
+          {proposal?.warning ? proposal.warning + ' Черновик не создан.' : 'Проверьте JSON черновика.'}
+        </p>
+      )}
+      {item && <TermReview key={item.id} api={api} item={item} proposal={proposal} />}
     </section>
   )
 }

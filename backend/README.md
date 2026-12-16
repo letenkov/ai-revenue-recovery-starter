@@ -130,6 +130,14 @@ request_job "$controller_token" -H 'Content-Type: application/json' \
   -d '{"expectedVersion":0,"reason":"Сверены даты и пункт 4.3"}' "$api/contract-terms/$term_id/approval"
 ```
 
+Для проверки статуса перед отправкой или при потере ответа выполните
+
+```sh
+request_job "$controller_token" "$api/contract-terms/$term_id/approval" | python3 -m json.tool
+```
+
+PENDING означает, что версия в этом снимке ещё не утверждена. При APPROVED повторное утверждение не требуется, даже если идентификатор черновика новый. Поля document и quote относятся к запрошенному черновику. Если сверка после утверждения ещё не выполнялась, запустите её под ролью ANALYST для возвращённых snapshotId и period.
+
 Черновик доступен тому же сотруднику в том же tenant. Для чужого черновика сервер вернёт 404, при повторном подтверждении или устаревшей версии — 409. Без подтверждений задание расчёта успешно сохранит исходы BLOCKED. После изменения подтверждений запускайте новый расчёт с новым ключом.
 
 ```sh
@@ -137,6 +145,20 @@ run=$(request_job "$analyst_token" -H 'Idempotency-Key: demo-run-1' -H 'Content-
   -d '{"period":"2026-11","snapshotId":"DEMO-2026-11"}' "$api/runs" | read_job_id)
 request_job "$analyst_token" "$api/jobs/$run"
 ```
+
+### Извлечение тарифа M3
+
+Для ещё не согласованной версии вместо ручного выбора цитаты через draft доступна команда extract. Выполняйте от имени того же CONTROLLER, который проверит и утвердит предложение. Текущий mock распознаёт полный шаблон синтетических договоров за ноябрь 2026 года. На стенде после demo можно взять C-B.
+
+```sh
+export RR_TENANT=DEMO RR_ACTOR=demo-controller RR_ROLE=CONTROLLER
+java -jar "$jar" inspect DEMO-2026-11 C-B C-B-V1
+java -jar "$jar" extract DEMO-2026-11 C-B C-B-V1
+```
+
+В stdout команды extract выводится один JSON. Ключ proposal соответствует [контракту](../contracts/contract-term.schema.json). Для каждого значения в evidence указаны имя файла и точная цитата. Сверьте documentHash с hash в inspect, а суммы, лимит и даты с исходным документом и реестром. Для утверждения используйте draft.termId и draft.expectedVersion из проверенного ответа в описанном выше POST approval. В [веб-интерфейс](../frontend/README.md#проверить-извлечение-тарифа) вставьте весь ответ.
+
+При needs_review=true поля условий равны null. В ambiguities указана причина, draft равен null. Проверьте полноту периода, версию и реестр. Для неизвестного формата доступен ручной путь через inspect и draft. Не утверждайте условия при неустранённом расхождении. Ошибка проверки формата ответа завершает команду с ненулевым кодом. Схема БД остаётся на V6.
 
 ### Проверка находок
 
@@ -268,6 +290,7 @@ unset token controller_token controller_digest analyst_token digest analyst_dige
 |---|---|---|
 | POST /api/v1/imports | ADMIN | 202, задание импорта ZIP |
 | POST /api/v1/runs | ANALYST | 202, задание расчёта |
+| GET /api/v1/contract-terms/{termId}/approval | CONTROLLER, автор черновика | 200, источник и статус PENDING или APPROVED |
 | POST /api/v1/contract-terms/{termId}/approval | CONTROLLER, автор черновика | 200, termId и APPROVED |
 | GET /api/v1/jobs/{jobId} | ADMIN для импорта, ANALYST для расчёта, AUDITOR для обоих | 200, id, status и correlationId |
 | POST /api/v1/findings/{findingId}/review | CONTROLLER | 200, карточка с решением и новой rowVersion |

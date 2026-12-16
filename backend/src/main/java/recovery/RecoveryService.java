@@ -206,13 +206,65 @@ final class RecoveryService {
         return transaction(c -> {
             var batch = loadBatch(c, snapshot);
             var span = Evidence.verify(batch, contract, version, quote, user.actor());
-            UUID id = UUID.randomUUID();
-            execute(c, """
-                    insert into term_draft(tenant,id,snapshot_id,contract_id,version_id,document,start_offset,quote,actor)
-                    values (?,?,?,?,?,?,?,?,?)
-                    """, id, snapshot, contract, version, span.file(), span.offset(), quote, user.actor());
-            audit(c, "TERM_DRAFT", snapshot, id);
-            return new Draft(id, 0, span);
+            return saveDraft(c, snapshot, contract, version, span);
+        });
+    }
+
+    private Draft saveDraft(Connection c, String snapshot, String contract, String version, Span span)
+            throws SQLException {
+        UUID id = UUID.randomUUID();
+        execute(c, """
+                insert into term_draft(tenant,id,snapshot_id,contract_id,version_id,document,start_offset,quote,actor)
+                values (?,?,?,?,?,?,?,?,?)
+                """, id, snapshot, contract, version, span.file(), span.offset(), span.quote(), user.actor());
+        audit(c, "TERM_DRAFT", snapshot, id);
+        return new Draft(id, 0, span);
+    }
+
+    TermExtraction.Result extract(String snapshot, String contract, String version) throws Exception {
+        user.require(CONTROLLER);
+        return transaction(c -> {
+            var batch = loadBatch(c, snapshot);
+            var term = findTerm(batch, contract, version);
+            var proposal = TermExtraction.checked(batch, contract, term, TermExtraction::mock);
+            Draft draft = null;
+            if (!proposal.get("needs_review").booleanValue()) {
+                for (var ref : proposal.get("evidence")) {
+                    var span = Evidence.verify(batch, contract, version, ref.get("quote").asText(), user.actor());
+                    require(span.file().equals(ref.get("source_ref").asText()), "SPAN_MISMATCH");
+                    if (ref.get("field").asText().equals("base_fee"))
+                        draft = saveDraft(c, snapshot, contract, version, span);
+                }
+            }
+            audit(c, draft == null ? "TERM_EXTRACTION_ABSTAINED" : "TERM_EXTRACTED",
+                    snapshot + "/" + contract + "/" + version, draft == null ? UUID.randomUUID() : draft.termId());
+            return new TermExtraction.Result(TermExtraction.MODEL, snapshot, contract, version,
+                    sha(batch.files().get(term.document())), proposal, draft);
+        });
+    }
+
+    record ApprovalStatus(UUID termId, String snapshotId, String period, String contractId, String versionId,
+                          String document, String quote, String status) {}
+
+    ApprovalStatus approvalStatus(UUID id) throws Exception {
+        user.require(CONTROLLER);
+        return transaction(c -> {
+            // Different drafts may refer to the same approved contract version.
+            try (var s = prepare(c, """
+                    select d.snapshot_id, s.period, d.contract_id, d.version_id, d.document, d.quote,
+                           case when a.tenant is null then 'PENDING' else 'APPROVED' end
+                    from term_draft d
+                    join snapshot s on s.tenant=d.tenant and s.id=d.snapshot_id
+                    left join term_approval a on a.tenant=d.tenant and a.snapshot_id=d.snapshot_id
+                        and a.contract_id=d.contract_id and a.version_id=d.version_id
+                    where d.tenant=? and d.id=? and d.actor=?
+                    """, id, user.actor()); var rows = s.executeQuery()) {
+                require(rows.next(), "NOT_FOUND");
+                var status = new ApprovalStatus(id, rows.getString(1), rows.getString(2), rows.getString(3),
+                        rows.getString(4), rows.getString(5), rows.getString(6), rows.getString(7));
+                audit(c, "TERM_STATUS_READ", id.toString(), UUID.randomUUID());
+                return status;
+            }
         });
     }
 
@@ -235,16 +287,20 @@ final class RecoveryService {
         });
     }
 
+    private static Term findTerm(Snapshot batch, String contract, String version) {
+        Account a = batch.accounts().get(contract);
+        require(a != null, "NOT_FOUND");
+        return a.terms.stream().filter(t -> t.version().equals(version)).findFirst()
+                .orElseThrow(() -> new Csv.Invalid("NOT_FOUND", 0));
+    }
+
     record Document(String hash, String text, List<String> segments, String version, String from, String until, String base, long included, String price) {}
 
     Document inspect(String snapshot, String contract, String version) throws Exception {
         user.require(CONTROLLER);
         return transaction(c -> {
             Snapshot batch = loadBatch(c, snapshot);
-            Account a = batch.accounts().get(contract);
-            require(a != null, "NOT_FOUND");
-            var term = a.terms.stream().filter(t -> t.version().equals(version)).findFirst()
-                    .orElseThrow(() -> new Csv.Invalid("NOT_FOUND", 0));
+            var term = findTerm(batch, contract, version);
             byte[] data = batch.files().get(term.document());
             audit(c, "INSPECT", snapshot, UUID.randomUUID());
             var source = batch.documents().get(term.document());

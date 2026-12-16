@@ -21,7 +21,7 @@ if [ -n "${RR_MAVEN_OFFLINE_REPO:-}" ]; then
   set -- -v "$RR_MAVEN_OFFLINE_REPO:/maven-cache:ro" -e RR_MAVEN_OFFLINE=1
 fi
 docker run --rm -i "$@" --network "${project}_default" \
-  -v "$PWD/backend:/source:ro" -v "$PWD/fixtures:/work/fixtures:ro" -w /work/backend \
+  -v "$PWD/contracts:/work/contracts:ro" -v "$PWD/backend:/source:ro" -v "$PWD/fixtures:/work/fixtures:ro" -w /work/backend \
   -e DB_USER -e DB_PASSWORD -e MIGRATOR_PASSWORD \
   -e DB_URL=jdbc:postgresql://postgres:5432/revenue_recovery \
   -e RR_TEST_DB_URL=jdbc:postgresql://postgres:5432/recovery_test \
@@ -33,7 +33,7 @@ if [ "${RR_MAVEN_OFFLINE:-0}" = 1 ]; then
   set -- -o -Dmaven.repo.local=/maven-cache
 fi
 SPRING_FLYWAY_USER=rr_migrator SPRING_FLYWAY_PASSWORD="$MIGRATOR_PASSWORD" ./mvnw "$@" -B -ntp -V clean verify
-for suite in CoreTest PostgresTest JobApiTest ContractTextTest; do
+for suite in TermExtractionTest CoreTest PostgresTest JobApiTest ContractTextTest; do
   grep -E '^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0,' "target/surefire-reports/recovery.$suite.txt"
 done
 jar=target/revenue-recovery-0.1.0.jar

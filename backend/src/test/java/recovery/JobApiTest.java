@@ -394,6 +394,21 @@ class JobApiTest {
         var draft = controller.draft("documents", "C-A", "C-A-V1", ContractTextTest.PRICE);
         assertEquals("page:2", draft.source().locator());
         String path = "contract-terms/" + draft.termId() + "/approval";
+        String auth = "Bearer " + reviewer;
+        get(path, null, 401);
+        get(path, "Bearer " + admin, 403);
+        get(path, "Bearer " + foreign, 404);
+        get(path + "?tenant=other", auth, 422);
+        get("contract-terms/bad/approval", auth, 404);
+        var pending = get(path, auth, 200);
+        assertEquals("PENDING", pending.get("status").asText());
+        assertEquals("documents", pending.get("snapshotId").asText());
+        assertEquals("2026-11", pending.get("period").asText());
+        assertEquals("C-A", pending.get("contractId").asText());
+        assertEquals("C-A-V1", pending.get("versionId").asText());
+        assertEquals(ContractTextTest.PRICE, pending.get("quote").asText());
+        var colleague = new RecoveryService(db, new Identity(tenant, "colleague", Identity.Role.CONTROLLER));
+        assertEquals("NOT_FOUND", assertThrows(Csv.Invalid.class, () -> colleague.approvalStatus(draft.termId())).code);
         var body = JSON.writeValueAsBytes(Map.of("expectedVersion", 0, "reason", "Synthetic review"));
         post(path, null, null, body, 401);
         post(path, admin, null, body, 403);
@@ -403,6 +418,9 @@ class JobApiTest {
         post(path, reviewer, null, JSON.writeValueAsBytes(Map.of("expectedVersion", 0, "reason", "x", "quote", "y")), 422);
         assertEquals(draft.termId().toString(), post(path, reviewer, null, body, 200).get("termId").asText());
         post(path, reviewer, null, body, 409);
+        assertEquals("APPROVED", get(path, auth, 200).get("status").asText());
+        var copy = controller.draft("documents", "C-A", "C-A-V1", ContractTextTest.PRICE);
+        assertEquals("APPROVED", get("contract-terms/" + copy.termId() + "/approval", auth, 200).get("status").asText());
         assertEquals("117500.00", analyst.reconcile("documents").get("C-A").gap().toPlainString());
         try (var c = db.getConnection(); var query = c.prepareStatement("""
                 select evidence->'terms'->'C-A-V1'->>'locator' from calculation

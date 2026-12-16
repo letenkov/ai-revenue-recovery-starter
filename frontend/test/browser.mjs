@@ -1,4 +1,6 @@
 // Run only against the fresh synthetic Compose project created by scripts/verify_ui.sh.
+import Ajv2020 from 'ajv/dist/2020.js'
+import addFormats from 'ajv-formats'
 import { chromium } from 'playwright-core'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -6,9 +8,14 @@ import assert from 'node:assert/strict'
 
 assert.match(process.env.RR_UI_PROJECT ?? '', /^rr-ui-test-[a-f0-9]+$/)
 const url = 'https://127.0.0.1:' + process.env.RR_UI_PORT + '/index.html'
+const schema = JSON.parse(readFileSync('../contracts/contract-term.schema.json', 'utf8'))
+const validator = addFormats(new Ajv2020({ strict: true })).compile(schema)
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 try {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 850 } })
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1366, height: 850 },
+  })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -49,15 +56,50 @@ try {
   const quote =
     'Ежемесячная стоимость 150000.00 RUB включает 100 принятых заявок. Каждая принятая заявка сверх лимита оплачивается по 2500.00 RUB.'
   assert.ok(JSON.parse(cli('inspect', ...ids)).text.includes(quote))
-  const draft = JSON.parse(cli('draft', ...ids, quote))
+  const blocked = JSON.parse(cli('extract', ids[0], 'C-H', 'C-H-V1'))
+  assert.ok(validator(blocked.proposal), JSON.stringify(validator.errors))
+  assert.equal(blocked.draft, null)
+  const result = JSON.parse(cli('extract', ...ids))
+  assert.ok(validator(result.proposal), JSON.stringify(validator.errors))
+  assert.equal(result.proposal.needs_review, false)
+  assert.equal(result.proposal.evidence.length, 6)
+  const draft = result.draft
   await login('CONTROLLER')
   await click('Тарифы')
-  await fill('Черновик JSON', JSON.stringify(draft))
+  await fill('Черновик JSON', JSON.stringify(blocked))
+  await page.getByText(/Черновик не создан/).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Утвердить тариф' }).count(), 0)
+  await fill('Черновик JSON', JSON.stringify(result))
+  await page.getByText(/Предложение mock/).waitFor()
+  await page.getByText(/за 100 заявок/).waitFor()
+  console.log('PASS mock proposal schema, coverage abstention and controller preview')
   await seen(quote)
+  const otherTab = await context.newPage()
+  await otherTab.goto(url)
+  await otherTab.getByLabel('Токен доступа').fill(readFileSync('../.rr-local/CONTROLLER', 'utf8').trim())
+  await otherTab.getByRole('button', { name: 'Войти' }).click()
+  await otherTab.getByRole('button', { name: 'Тарифы' }).click()
+  await otherTab.getByLabel('Черновик JSON').fill(JSON.stringify(result))
+  await otherTab.getByLabel('Основание').fill('Вторая вкладка')
+
   await fill('Основание', 'Сверены даты и п. 4.3')
   await click('Утвердить тариф')
   await seen('Тариф утверждён · ' + draft.termId)
-  console.log('PASS controller tariff')
+  await page.getByText(/попросите аналитика.*2026-11.*DEMO-2026-11/).waitFor()
+  const approve = { name: 'Утвердить тариф' }
+  assert.equal(await page.getByRole('button', approve).count(), 0)
+  await otherTab.getByRole('button', approve).click()
+  await otherTab.getByText(/Тариф уже утверждён/).waitFor()
+  assert.equal(await otherTab.getByRole('button', approve).count(), 0)
+  assert.equal(await otherTab.getByRole('alert').count(), 0)
+  await otherTab.close()
+
+  const repeated = JSON.parse(cli('extract', ...ids))
+  assert.notEqual(repeated.draft.termId, draft.termId)
+  await fill('Черновик JSON', JSON.stringify(repeated))
+  await seen('Тариф уже утверждён · ' + repeated.draft.termId)
+  assert.equal(await page.getByRole('button', approve).count(), 0)
+  console.log('PASS controller tariff, concurrent approval and new draft of approved version')
   await login('ANALYST')
   await click('Сверка')
   await click('Запустить сверку')
@@ -100,7 +142,10 @@ try {
   await metric(0, '0,00₽')
   await metric(1, '100000,01₽')
   await stale.getByRole('button', { name: 'Сохранить решение' }).click()
-  assert.match(await stale.getByRole('alert').innerText(), /Конфликт данных.*(STALE_VERSION|ALREADY_REVIEWED)/)
+  assert.match(
+    await stale.getByRole('alert').innerText(),
+    /Конфликт данных.*(STALE_VERSION|ALREADY_REVIEWED)/,
+  )
   await stale.close()
   console.log('PASS mobile partial confirmation and stale review conflict')
   await upload('receipts')
