@@ -136,3 +136,25 @@ blockquote { background: #f4f7f7; padding: 14px; margin: 12px 0; border-left: 3p
   .row .badge { justify-self: end; max-width: 123px }
   .row>span:last-of-type { justify-self: end }
 }
+.blocks { margin-bottom: 20px; padding: 14px 18px; border: 1px solid #ecd7ad; border-radius: 12px; background: #fffbf2 }
+.blocks summary { color: #774709; font-weight: 600 }
+.blocks p { margin: 12px 0 }
+.blocks>div { display: flex; gap: 14px; padding: 10px 0; border-top: 1px solid #ecd7ad; overflow-wrap: anywhere }
+.blocks strong { color: #774709; font-variant-numeric: tabular-nums }
+.blocks small { display: block; margin-top: 4px }
+.pages,.calculation>div { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.calculation { background: #f3f8f7; border-radius: 12px; padding: 16px; font-variant-numeric: tabular-nums }
+.calculation>div { margin-top: 10px }
+.calculation>div:last-child { padding-top: 12px; border-top: 1px solid #bfd9d3; font-size: 18px; color: #075844 }
+.sources { padding: 4px }
+.sources:has(details:nth-child(11)) { max-height: 55vh; overflow-y: auto }
+.sources details { padding: 0 }
+.sources summary { padding: 12px 0 }
+.sources summary small { display: block; padding-left: 18px }
+.sources summary:hover { background: #eff8f6 }
+@media(max-width:740px) {
+  .pages { font-size: 13px }
+  .pages button { padding-inline: 12px }
+  .calculation { padding: 12px }
+  .calculation>div { font-size: 14px }
+}

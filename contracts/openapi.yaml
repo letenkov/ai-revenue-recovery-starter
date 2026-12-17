@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AI Revenue Recovery API (draft)
-  version: 0.3.0
+  version: 0.4.0
   description: Initial endpoints. Import snapshot archive is bounded and validated;
     final document management and export endpoints to be specified in M1/M2.
 servers:
@@ -245,6 +245,52 @@ paths:
         schema: &id002
           type: string
           pattern: ^\d{4}-(0[1-9]|1[0-2])$
+  /api/v1/overview:
+    get:
+      operationId: getOverview
+      description: Monthly dashboard and blocked reason groups across all contracts, plus one filtered findings page from the same database snapshot. Analyst, controller or auditor.
+      parameters:
+      - {name: period, in: query, required: true, schema: *id002}
+      - name: q
+        in: query
+        description: Literal case-insensitive substring of the contract ID.
+        schema: {type: string, maxLength: 256}
+      - name: status
+        in: query
+        schema: {type: string, enum: [CANDIDATE, CONFIRMED, REJECTED, PARTIALLY_RECOVERED, RECOVERED]}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 999999999, default: 0}
+      responses:
+        '200':
+          description: Up to 100 matches by descending gap then finding ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Overview'}
+        '401': &readError
+          description: Request rejected
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '403': *readError
+        '422': *readError
+  /api/v1/findings/{findingId}/breakdown:
+    get:
+      operationId: getFindingBreakdown
+      description: Stored RUB amounts and source labels for the current finding revision. Analyst, controller or auditor.
+      parameters:
+      - {name: findingId, in: path, required: true, schema: *id001}
+      - {name: revisionId, in: query, required: true, schema: *id001}
+      responses:
+        '200':
+          description: Source labels follow the order of evidenceIds.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Breakdown'}
+        '401': *readError
+        '403': *readError
+        '404': *readError
+        '422': *readError
   /api/v1/findings/{findingId}:
     get:
       operationId: getFinding
@@ -826,3 +872,30 @@ components:
       - recovered
       - blockedCount
       additionalProperties: false
+
+    Overview:
+      type: object
+      required: [dashboard, findings, blocks]
+      additionalProperties: false
+      properties:
+        dashboard: {$ref: '#/components/schemas/Dashboard'}
+        findings: {$ref: '#/components/schemas/FindingList'}
+        blocks:
+          type: array
+          items:
+            type: object
+            required: [reason, count, example]
+            additionalProperties: false
+            properties:
+              reason: *id001
+              count: {type: integer, minimum: 1}
+              example: {type: string, description: One affected contract ID}
+    Breakdown:
+      type: object
+      required: [revisionId, expected, invoiced, sources]
+      additionalProperties: false
+      properties:
+        revisionId: *id001
+        expected: *id004
+        invoiced: *id004
+        sources: {type: array, items: *id001}

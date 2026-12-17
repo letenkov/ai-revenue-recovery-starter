@@ -16,6 +16,8 @@ export type Finding = {
   evidenceIds: string[]
   period: string
 }
+export type Breakdown = { revisionId: string; expected: string; invoiced: string; sources: string[] }
+export type CaseDetail = Finding & { breakdown: Breakdown }
 export type Fragment = { id: string; sourceId: string; sourceHash: string; excerpt: string; locator: string }
 export type List = { items: Finding[]; truncated: boolean }
 export type Job = { id: string; status: string; correlationId: string }

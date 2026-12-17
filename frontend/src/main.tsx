@@ -27,6 +27,8 @@ import {
   money,
   type Api,
   type Dashboard,
+  type Breakdown,
+  type CaseDetail,
   type Finding,
   type List,
   type Role,
@@ -142,26 +144,59 @@ function Metric({ name, value, icon: Icon }: { name: string; value: string; icon
   )
 }
 
-function Overview({ api, period, open }: { api: Api; period: string; open: (f: Finding) => void }) {
-  const [results, set] = useState<[Dashboard, List]>()
+const blockHelp: Record<string, string> = {
+  TERM_NOT_APPROVED: 'Тариф не утверждён. Контролёр может сверить цитату с договором и утвердить версию в разделе «Тарифы».',
+  VERSION_COUNT: 'Нет единственной версии тарифа. Проверьте пропуски и пересечения дат.',
+  VERSION_NOT_FULL_PERIOD: 'Тариф действует не весь месяц. Проверьте даты начала и окончания версии.',
+  INCOMPLETE_COVERAGE: 'Неполная выгрузка. Запросите подтверждение полноты услуг и счетов.',
+  BEFORE_BILLING_DATE: 'Срок выставления счетов ещё не наступил. Повторите сверку после срока.',
+  UNRESOLVED_EXCEPTION: 'Есть открытое исключение. Уточните его у владельца данных.',
+  QUANTITY_RANGE: 'Количество услуг выходит за допустимые пределы. Проверьте исходные строки.',
+  AMOUNT_RANGE: 'Сумма выходит за допустимые пределы. Проверьте тариф и счета.',
+  UNKNOWN_EVENT: 'Неизвестный статус услуги. Уточните статус в выгрузке.',
+  UNKNOWN_INVOICE: 'Неизвестный статус счёта. Уточните статус в выгрузке.',
+}
+
+type OverviewData = {
+  dashboard: Dashboard
+  findings: List
+  blocks: { reason: string; count: number; example: string }[]
+}
+
+function Overview({ api, period, open }: { api: Api; period: string; open: (f: CaseDetail) => void }) {
+  const [results, set] = useState<OverviewData>()
   const [q, search] = useState('')
   const [status, filter] = useState('')
+  const [offset, move] = useState(0)
+  const [pending, loading] = useState(true)
+  const [error, fail] = useState('')
   const task = useTask()
   useEffect(() => {
-    void task.run(async () =>
-      set(
-        await Promise.all([
-          api<Dashboard>('dashboard?period=' + period),
-          api<List>('findings?period=' + period),
-        ]),
-      ),
-    )
-  }, [api, period])
-  if (!results) return task.alert || <p role="status">Загружаем сводку…</p>
-  const [d, list] = results
-  const rows = list.items.filter(
-    (f) => (!status || status === f.status) && f.contractId.toLowerCase().includes(q.trim().toLowerCase()),
-  )
+    let active = true
+    loading(true)
+    fail('')
+    const params = new URLSearchParams({ period })
+    if (q) params.set('q', q)
+    if (status) params.set('status', status)
+    if (offset) params.set('offset', String(offset))
+    const timer = setTimeout(async () => {
+      try {
+        const value = await api<OverviewData>('overview?' + params)
+        if (active) set(value)
+      } catch (e) {
+        if (active) fail(e instanceof Error ? e.message : 'Ошибка загрузки')
+      } finally {
+        if (active) loading(false)
+      }
+    }, q ? 250 : 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [api, period, q, status, offset])
+  if (!results) return error ? <p role="alert">{error}</p> : <p role="status">Загружаем сводку…</p>
+  const { dashboard: d, findings: list, blocks } = results
+  const rows = list.items
   return (
     <>
       <div className="metrics">
@@ -180,13 +215,25 @@ function Overview({ api, period, open }: { api: Api; period: string; open: (f: F
           Скачать JSON
         </a>
       </div>
+      {blocks.length > 0 && (
+        <details className="blocks">
+          <summary>Почему расчёты заблокированы · {d.blockedCount}</summary>
+          <p>Пока данные не уточнены, расхождение по этим договорам не рассчитано.</p>
+          {blocks.map((b) => (
+            <div key={b.reason}>
+              <strong>{b.count}</strong>
+              <div>{blockHelp[b.reason] ?? b.reason}<small>Пример договора · {b.example}</small></div>
+            </div>
+          ))}
+        </details>
+      )}
       <section className="panel">
         <div className="filters">
           <h2>
             Находки{' '}
             <sup>
-              {rows.length}
-              {list.truncated ? '+' : ''}
+              {!pending && !error && (rows.length === 0 ? 0 : offset + rows.length)}
+              {!pending && !error && list.truncated && '+'}
             </sup>
           </h2>
           <label className="search">
@@ -195,10 +242,11 @@ function Overview({ api, period, open }: { api: Api; period: string; open: (f: F
               aria-label="Поиск договора"
               placeholder="Найти договор"
               value={q}
-              onChange={(e) => search(e.target.value)}
+              maxLength={256}
+              onChange={(e) => { search(e.target.value); move(0) }}
             />
           </label>
-          <select aria-label="Статус" value={status} onChange={(e) => filter(e.target.value)}>
+          <select aria-label="Статус" value={status} onChange={(e) => { filter(e.target.value); move(0) }}>
             <option value="">Все статусы</option>
             {Object.entries(statuses).map(([k, v]) => (
               <option key={k} value={k}>
@@ -207,21 +255,34 @@ function Overview({ api, period, open }: { api: Api; period: string; open: (f: F
             ))}
           </select>
         </div>
-        {list.truncated && (
-          <p>Поиск и фильтры применяются к первым 100 находкам. Сводка учитывает все дела.</p>
+        {(list.truncated || offset > 0) && (
+          <div className="pages">
+            <button className="secondary" disabled={!offset || pending} onClick={() => move(offset - 100)}>Назад</button>
+            <span>Страница {1 + offset / 100}</span>
+            <button className="secondary" disabled={!list.truncated || pending} onClick={() => move(offset + 100)}>Далее</button>
+          </div>
         )}
+        {pending && <p role="status">Ищем по всему месяцу…</p>}
+        {error && <p role="alert">{error}</p>}
         <div className="row head">
           <span>Договор</span>
           <span>Статус</span>
           <span>Расхождение</span>
           <span>Источники</span>
         </div>
-        {rows.map((f) => (
+        {!pending && !error && rows.map((f) => (
           <button
             key={f.id}
             className="row"
             disabled={task.busy}
-            onClick={() => void task.run(async () => open(await api<Finding>('findings/' + f.id)))}
+            onClick={() => void task.run(async () => {
+              const path = 'findings/' + f.id
+              const item = await api<Finding>(path)
+              const breakdown = await api<Breakdown>(path + '/breakdown?revisionId=' + item.revisionId)
+              if (breakdown.revisionId !== item.revisionId || breakdown.sources.length !== item.evidenceIds.length)
+                throw Error('Расчёт изменился. Обновите сводку и откройте дело заново.')
+              open({ ...item, breakdown })
+            })}
           >
             <strong>{f.contractId}</strong>
             <Badge status={f.status} />
@@ -234,12 +295,12 @@ function Overview({ api, period, open }: { api: Api; period: string; open: (f: F
           </button>
         ))}
         {task.alert}
-        {!rows.length && (
+        {!pending && !error && !rows.length && (
           <div className="empty">
             <Files />
-            <h3>{list.items.length ? 'Совпадений нет' : 'Нет находок за этот месяц'}</h3>
+            <h3>{q || status || offset ? 'Совпадений нет' : 'Нет находок за этот месяц'}</h3>
             <p>
-              {list.items.length
+              {q || status || offset
                 ? 'Измените фильтры.'
                 : 'Проверьте период, подтверждение тарифов и статус сверки.'}
             </p>
@@ -255,8 +316,8 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
   const [page, go] = useState(role === 'ADMIN' ? 'jobs' : 'overview')
   const [period, month] = useState('2026-11')
   const [version, refresh] = useState(0)
-  const [item, open] = useState<Finding>()
-  const [saved, notice] = useState(false)
+  const [item, open] = useState<CaseDetail>()
+  const [saved, notice] = useState('')
   const tabs: [string, string, LucideIcon][] = []
   if (role !== 'ADMIN') tabs.push(['overview', 'Сводка', LayoutDashboard])
   if (role === 'CONTROLLER') tabs.push(['terms', 'Тарифы', FileCheck2])
@@ -264,7 +325,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
   function navigate(id: string) {
     go(id)
     open(undefined)
-    notice(false)
+    notice('')
   }
   return (
     <div className="shell">
@@ -310,7 +371,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                   onChange={(e) => {
                     if (e.target.value && e.target.validity.valid) {
                       month(e.target.value)
-                      notice(false)
+                      notice('')
                     }
                   }}
                 />
@@ -320,7 +381,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                     aria-label="Обновить"
                     onClick={() => {
                       refresh(version + 1)
-                      notice(false)
+                      notice('')
                     }}
                   >
                     <RefreshCw />
@@ -332,16 +393,16 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
         </header>
         {saved && (
           <p role="status" className="success">
-            Изменения сохранены
+            <strong>Изменения сохранены</strong> · {saved}
           </p>
         )}
         {item ? (
           <Detail
             {...session}
             item={item}
-            done={() => {
+            done={(message) => {
               navigate('overview')
-              notice(true)
+              notice(message)
             }}
           />
         ) : page === 'overview' ? (
@@ -350,7 +411,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
             api={api}
             period={period}
             open={(f) => {
-              notice(false)
+              notice('')
               open(f)
             }}
           />

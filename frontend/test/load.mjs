@@ -42,7 +42,7 @@ try {
     await delay(30)
   }
   report.refreshMs = await Promise.all(pages.map(async page => {
-    const response = page.waitForResponse(r => r.url().endsWith('/findings?period=2026-11'))
+    const response = page.waitForResponse(r => r.url().endsWith('/overview?period=2026-11'))
     const start = performance.now()
     await page.getByLabel('Обновить', { exact: true }).click()
     assert.equal((await response).status(), 200)
@@ -53,6 +53,31 @@ try {
     assert.ok(Date.now() < deadline, 'Reconciliation timed out')
     await delay(100)
   }
+  // Check a real contract beyond the first page after the timed burst.
+  const page = pages[0]
+  const ids = () => page.locator('button.row strong:first-child').allTextContents()
+  async function turn(name, suffix) {
+    const response = page.waitForResponse(r => r.url().endsWith('/overview?period=2026-11' + suffix))
+    await page.getByRole('button', { name, exact: true }).click()
+    const result = await response
+    assert.equal(result.status(), 200)
+    const expected = (await result.json()).findings.items.map(item => item.contractId)
+    assert.equal(expected.length, 100)
+    await page.getByText(expected[0], { exact: true }).waitFor()
+    assert.deepEqual(await ids(), expected)
+    return expected
+  }
+  // Take both pages after concurrent publications have finished.
+  const first = await turn('Обновить', '')
+  const second = await turn('Далее', '&offset=100')
+  assert.equal(new Set([...first, ...second]).size, 200)
+  const target = second[0]
+  assert.deepEqual(await turn('Назад', ''), first)
+  const match = page.waitForResponse(r => r.url().endsWith('/overview?period=2026-11&q=' + target))
+  await page.getByLabel('Поиск договора').fill(target)
+  assert.equal((await match).status(), 200)
+  await page.getByText(target, { exact: true }).waitFor()
+  assert.deepEqual(await ids(), [target])
   console.log(JSON.stringify(report))
 } finally {
   await browser.close()

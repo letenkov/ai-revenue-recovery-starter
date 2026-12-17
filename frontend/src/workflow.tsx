@@ -9,6 +9,7 @@ import {
   uuid,
   type Api,
   type Finding,
+  type CaseDetail,
   type Fragment,
   type Job,
   type Role,
@@ -344,7 +345,17 @@ export function Badge({ status }: { status: string }) {
   return <span className={'badge ' + status}>{statuses[status] ?? status}</span>
 }
 
-function Evidence({ api, id, index }: { api: Api; id: string; index: number }) {
+const sourceNames: Record<string, string> = {
+  'contracts.csv': 'Условия договора',
+  'coverage.csv': 'Полнота выгрузки',
+  'service_events.csv': 'Услуга',
+  'invoices.csv': 'Счёт',
+  'payments.csv': 'Платёж',
+}
+
+function Evidence({ api, id, source }: { api: Api; id: string; source: string }) {
+  const [file, row] = source.split(' · ')
+  const label = sourceNames[file] ? sourceNames[file] + ' · строка ' + row : 'Цитата договора'
   const [fragment, set] = useState<Fragment>()
   const task = useTask()
   return (
@@ -355,7 +366,8 @@ function Evidence({ api, id, index }: { api: Api; id: string; index: number }) {
       }}
     >
       <summary>
-        Источник {index + 1} {fragment && ' · ' + fragment.sourceId}
+        <strong>{label}</strong>
+        <small>{file.startsWith('contracts/') ? source : file}</small>
       </summary>
       {task.busy && 'Загрузка…'}
       {task.alert}
@@ -447,7 +459,7 @@ function Investigation({ api, item }: { api: Api; item: Finding }) {
   )
 }
 
-export function Detail({ item, role, api, done }: { item: Finding; role: Role; api: Api; done: () => void }) {
+export function Detail({ item, role, api, done }: { item: CaseDetail; role: Role; api: Api; done: (message: string) => void }) {
   const [decision, choose] = useState('CONFIRM')
   const review = item.status === 'CANDIDATE'
   const receipt = ['CONFIRMED', 'PARTIALLY_RECOVERED'].includes(item.status)
@@ -457,9 +469,12 @@ export function Detail({ item, role, api, done }: { item: Finding; role: Role; a
       <section className="panel">
         <Badge status={item.status} />
         <h2>Договор {item.contractId}</h2>
-        <small>Исходное расхождение · {item.period}</small>
-        <h2>{money(item.potential)}</h2>
-        <p>Начислено по тарифу больше, чем выставлено по активным счетам. Суммы без НДС.</p>
+        <div className="calculation">
+          <small>{item.period} · без НДС</small>
+          <div>Начислено по тарифу <strong>{money(item.breakdown.expected)}</strong></div>
+          <div>Активные счета <strong>− {money(item.breakdown.invoiced)}</strong></div>
+          <div>Расхождение <strong>{money(item.potential)}</strong></div>
+        </div>
         <small>
           Дело · {item.id}
           <br />
@@ -468,35 +483,37 @@ export function Detail({ item, role, api, done }: { item: Finding; role: Role; a
           Версия · {item.rowVersion}
         </small>
         <h3>Доказательства ({item.evidenceIds.length})</h3>
-        {item.evidenceIds.map((id, index) => (
-          <Evidence key={id} {...{ api, id, index }} />
-        ))}
+        <div className="sources">
+          {item.evidenceIds.map((id, index) => (
+            <Evidence key={id} api={api} id={id} source={item.breakdown.sources[index]} />
+          ))}
+        </div>
       </section>
       {role === 'ANALYST' && review && <Investigation key={item.revisionId} api={api} item={item} />}
       {role === 'CONTROLLER' && (review || receipt) && (
         <section className="panel">
           <h2>{review ? 'Решение по находке' : 'Учёт поступления'}</h2>
+          {review && <p>Сверьте тариф и счета. Можно подтвердить часть расхождения или всю сумму до {money(item.potential)}.</p>}
           <Action
             submit={async (data) => {
               const common = { expectedVersion: item.rowVersion, reason: field(data, 'reason') }
               const value = field(data, 'amount')
               const path = 'findings/' + item.id
-              if (review) {
-                const confirmedAmount = decision === 'REJECT' ? '0.00' : amount(value)
-                await api(path + '/review', { ...common, decision, confirmedAmount })
-              } else {
-                await api(
+              const entered = review && decision === 'REJECT' ? '0.00' : amount(value)
+              const result = review
+                ? await api<Finding>(path + '/review', { ...common, decision, confirmedAmount: entered })
+                : await api<Finding>(
                   path + '/recoveries',
                   {
                     ...common,
                     paymentId: identifier(data, 'paymentId'),
                     allocationId: identifier(data, 'allocationId'),
-                    amount: amount(value),
+                    amount: entered,
                   },
                   key.current,
                 )
-              }
-              done()
+              const action = review ? 'Сумма решения' : 'Учтено поступление'
+              done([result.contractId, statuses[result.status], action + ' ' + money(entered)].join(' · '))
             }}
           >
             {review ? (

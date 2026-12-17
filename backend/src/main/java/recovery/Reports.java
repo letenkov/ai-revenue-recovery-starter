@@ -17,38 +17,65 @@ final class Reports {
 
     record Dashboard(String period, String potential, String confirmed, String recovered, long blockedCount) {}
 
+    // Publication order is serialized under the tenant/month advisory lock.
+    private static final String LATEST = """
+            with latest as (
+                select distinct on (x.contract_id,x.rule_code)
+                    x.tenant,x.id,x.outcome,x.gap,x.reason,x.contract_id
+                from calculation x join audit_event e on e.tenant=x.tenant
+                    and e.action='CALCULATION' and e.resource=x.id::text
+                where x.tenant=? and x.period=?
+                order by x.contract_id,x.rule_code,e.id desc
+            )
+            """;
+
+    record Block(String reason, long count, String example) {}
+    record Overview(Dashboard dashboard, FindingReader.FindingList findings, List<Block> blocks) {}
+
+    Overview overview(String period, String query, String status, int offset) throws Exception {
+        require(period.matches("[0-9]{4}-(0[1-9]|1[0-2])"), "PERIOD");
+        require(query.length() <= 256 && !query.contains("\0") && offset >= 0
+                && Set.of("", "CANDIDATE", "CONFIRMED", "REJECTED", "PARTIALLY_RECOVERED", "RECOVERED")
+                .contains(status), "QUERY");
+        return store.transaction(c -> {
+            c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            var totals = dashboard(c, period);
+            var list = reader.page(c, period, query, status, offset);
+            var blocks = new ArrayList<Block>();
+            try (var s = store.prepare(c, LATEST + """
+                    select reason,count(*),min(contract_id) from latest where outcome='BLOCKED'
+                    group by reason order by count(*) desc,reason
+                    """, period); var rows = s.executeQuery()) {
+                while (rows.next()) blocks.add(new Block(rows.getString(1), rows.getLong(2), rows.getString(3)));
+            }
+            return new Overview(totals, list, blocks);
+        });
+    }
+
     Dashboard dashboard(String period) throws Exception {
         require(period != null && period.matches("[0-9]{4}-(0[1-9]|1[0-2])"), "PERIOD");
-        // Even a contract that has never had a finding can be blocked. CALCULATION
-        // audit IDs follow publication order under the tenant/month advisory lock.
-        return store.transaction(c -> {
-            try (var s = store.prepare(c, """
-                    with latest as (
-                        select distinct on (x.contract_id,x.rule_code)
-                            x.tenant,x.id,x.outcome,x.gap
-                        from calculation x join audit_event e on e.tenant=x.tenant
-                            and e.action='CALCULATION' and e.resource=x.id::text
-                        where x.tenant=? and x.period=?
-                        order by x.contract_id,x.rule_code,e.id desc
-                    )
-                    select coalesce(sum(l.gap) filter (where l.outcome='CANDIDATE' and r.decision is null),0),
-                           coalesce(sum(r.confirmed_amount) filter (where r.decision='CONFIRM'),0),
-                           coalesce(sum(receipts.total),0),
-                           count(*) filter (where l.outcome='BLOCKED')
-                    from latest l
-                    left join finding f on f.tenant=l.tenant and f.current_revision=l.id
-                    left join finding_review r on r.tenant=f.tenant and r.finding_id=f.id and r.revision_id=l.id
-                    left join lateral (
-                        select sum(a.amount) as total from recovery_allocation a
-                        where a.tenant=f.tenant and a.finding_id=f.id
-                    ) receipts on true
-                    """, period); var rows = s.executeQuery()) {
-                rows.next();
-                var result = new Dashboard(period, money(rows, 1), money(rows, 2), money(rows, 3), rows.getLong(4));
-                store.audit(c, "DASHBOARD_READ", period, UUID.randomUUID());
-                return result;
-            }
-        });
+        return store.transaction(c -> dashboard(c, period));
+    }
+
+    private Dashboard dashboard(Connection c, String period) throws SQLException {
+        try (var s = store.prepare(c, LATEST + """
+                select coalesce(sum(l.gap) filter (where l.outcome='CANDIDATE' and r.decision is null),0),
+                       coalesce(sum(r.confirmed_amount) filter (where r.decision='CONFIRM'),0),
+                       coalesce(sum(receipts.total),0),
+                       count(*) filter (where l.outcome='BLOCKED')
+                from latest l
+                left join finding f on f.tenant=l.tenant and f.current_revision=l.id
+                left join finding_review r on r.tenant=f.tenant and r.finding_id=f.id and r.revision_id=l.id
+                left join lateral (
+                    select sum(a.amount) as total from recovery_allocation a
+                    where a.tenant=f.tenant and a.finding_id=f.id
+                ) receipts on true
+                """, period); var rows = s.executeQuery()) {
+            rows.next();
+            var result = new Dashboard(period, money(rows, 1), money(rows, 2), money(rows, 3), rows.getLong(4));
+            store.audit(c, "DASHBOARD_READ", period, UUID.randomUUID());
+            return result;
+        }
     }
 
     private static String money(ResultSet rows, int column) throws SQLException {

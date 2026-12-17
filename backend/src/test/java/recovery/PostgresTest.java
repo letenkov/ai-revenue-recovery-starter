@@ -117,6 +117,18 @@ class PostgresTest {
             assertEquals(100, next.items().size());
             assertTrue(next.truncated());
             assertEquals(next, reader.list("2026-11"));
+            var reports = new Reports(db, new Identity(tenant, "observer", AUDITOR));
+            var last = reports.overview("2026-11", "", "", 100);
+            assertEquals(totals, last.dashboard());
+            assertEquals(1, last.findings().items().size());
+            assertFalse(last.findings().truncated());
+            var beyond = last.findings().items().getFirst();
+            assertFalse(next.items().contains(beyond));
+            var matched = reports.overview("2026-11", beyond.contractId().toUpperCase(java.util.Locale.ROOT), "CANDIDATE", 0);
+            assertTrue(matched.findings().items().contains(beyond));
+            assertEquals(totals, matched.dashboard());
+            assertTrue(reports.overview("2026-11", "%", "", 0).findings().items().isEmpty());
+            assertTrue(reports.overview("2026-11", "", "REJECTED", 0).findings().items().isEmpty());
             var item = next.items().getFirst();
             assertEquals(item, reader.get(item.id().toString()));
             reader.evidence(item.evidenceIds().getFirst());
