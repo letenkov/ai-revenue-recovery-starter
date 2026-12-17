@@ -8,11 +8,10 @@ revision=$(git rev-parse HEAD)
 git archive --output="$work/source.tar" "$revision" compose.yaml compose.ui.yaml infra/postgres \
   backend/src backend/.mvn backend/mvnw backend/pom.xml frontend/src frontend/test \
   frontend/index.html frontend/package.json frontend/package-lock.json frontend/tsconfig.json \
-  fixtures contracts scripts/ui.sh
+  fixtures contracts scripts/ui.sh scripts/uat_receipts.py docs/07-quality/09-uat-record.md
 tar -xf "$work/source.tar" -C "$work"
 rm "$work/source.tar"
-cp scripts/uat_receipts.py "$work/scripts/"
-cp docs/07-quality/09-uat-record.md "$work/UAT.md"
+mv "$work/docs/07-quality/09-uat-record.md" "$work/UAT.md"
 printf '%s\n' "$revision" > "$work/BUILD"
 cat > "$work/uat" <<'SH'
 #!/bin/sh
