@@ -215,6 +215,33 @@ class JobApiTest {
         assertEquals("117500.00", item.get("potential").asText());
         assertEquals(0, item.get("rowVersion").longValue());
         String card = "findings/" + item.get("id").asText();
+        String overview = "overview?period=2026-11";
+        String breakdown = card + "/breakdown?revisionId=" + item.get("revisionId").asText();
+        for (String path : List.of(overview, breakdown)) {
+            get(path, null, 401);
+            get(path, "Bearer " + admin, 403);
+            get(path + "&tenant=other", auth, 422);
+        }
+        for (String suffix : List.of("&offset=-1", "&status=INVALID", "&q=x&q=y"))
+            get(overview + suffix, auth, 422);
+        var outside = get(overview, "Bearer " + foreign, 200);
+        assertTrue(outside.get("blocks").isEmpty());
+        assertTrue(outside.at("/findings/items").isEmpty());
+        get(breakdown, "Bearer " + foreign, 404);
+        get(card + "/breakdown?revisionId=" + UUID.randomUUID(), auth, 404);
+        for (String role : List.of(analyst, reviewer, auditor)) {
+            var view = get(overview, "Bearer " + role, 200);
+            assertEquals(list, view.get("findings"));
+            assertEquals(7, view.at("/dashboard/blockedCount").asInt());
+            int blocked = 0;
+            for (var block : view.get("blocks")) blocked += block.get("count").asInt();
+            assertEquals(7, blocked);
+            var amounts = get(breakdown, "Bearer " + role, 200);
+            assertEquals("267500.00", amounts.get("expected").asText());
+            assertEquals("150000.00", amounts.get("invoiced").asText());
+            assertEquals(item.get("evidenceIds").size(), amounts.get("sources").size());
+            assertEquals("contracts/C-A.md", amounts.get("sources").get(amounts.get("sources").size()-1).asText());
+        }
         var start = card + "/investigations";
         for (String token : List.of(admin, auditor, reviewer)) post(start, token, "agent", new byte[0], 403);
         post(start, analyst, null, new byte[0], 422);

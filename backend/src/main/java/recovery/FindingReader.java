@@ -68,14 +68,43 @@ final class FindingReader {
 
     FindingList list(String period) throws Exception {
         require(period != null && period.matches("[0-9]{4}-(0[1-9]|1[0-2])"), "PERIOD");
+        return store.transaction(c -> page(c, period, "", "", 0));
+    }
+
+    FindingList page(Connection c, String period, String query, String status, int offset) throws SQLException {
+        var items = new ArrayList<Finding>();
+        String sql = "select * from (" + CURRENT + """
+                and f.period=?) items
+                where strpos(lower(contract_id), lower(?)) > 0 and (?='' or status=?)
+                order by gap desc, id limit 101 offset ?
+                """;
+        try (var s = store.prepare(c, sql, period, query, status, status, offset); var rows = s.executeQuery()) {
+            while (items.size() < 100 && rows.next()) items.add(finding(rows));
+            boolean truncated = items.size() == 100 && rows.next();
+            store.audit(c, "FINDING_LIST", period, UUID.randomUUID());
+            return new FindingList(items, truncated);
+        }
+    }
+
+    record Breakdown(UUID revisionId, String expected, String invoiced, List<String> sources) {}
+
+    Breakdown breakdown(String findingId, String revisionId) throws Exception {
+        UUID id = uuid(findingId), revision = uuid(revisionId);
         return store.transaction(c -> {
-            var items = new ArrayList<Finding>();
-            try (var s = store.prepare(c, CURRENT + " and f.period=? order by c.gap desc, f.id limit 101", period);
-                 var rows = s.executeQuery()) {
-                while (items.size() < 100 && rows.next()) items.add(finding(rows));
-                boolean truncated = items.size() == 100 && rows.next();
-                store.audit(c, "FINDING_LIST", period, UUID.randomUUID());
-                return new FindingList(items, truncated);
+            try (var s = store.prepare(c, """
+                    select x.expected,x.invoiced,x.evidence from finding f
+                    join calculation x on x.tenant=f.tenant and x.id=f.current_revision
+                    where f.tenant=? and f.id=? and x.id=? and x.outcome='CANDIDATE'
+                    """, id, revision); var rows = s.executeQuery()) {
+                require(rows.next(), "NOT_FOUND");
+                var evidence = JSON.readValue(rows.getString(3), Evidence.class);
+                // Same index as fragment(). Raw document text still requires a verified evidence read.
+                var sources = new ArrayList<String>();
+                evidence.rows().forEach(row -> sources.add(row.file() + " · " + row.row()));
+                new TreeMap<>(evidence.terms()).values().forEach(span -> sources.add(span.file()));
+                store.audit(c, "BREAKDOWN_READ", revision.toString(), UUID.randomUUID());
+                return new Breakdown(revision, rows.getBigDecimal(1).toPlainString(),
+                        rows.getBigDecimal(2).toPlainString(), sources);
             }
         });
     }

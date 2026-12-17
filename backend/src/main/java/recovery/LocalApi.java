@@ -34,6 +34,8 @@ class LocalApi {
     private static final String DASHBOARD = "/api/v1/dashboard";
     private static final String FINDINGS = "/api/v1/findings";
     private static final String CARD = FINDINGS + "/{findingId}";
+    private static final String OVERVIEW = "/api/v1/overview";
+    private static final String BREAKDOWN = CARD + "/breakdown";
     private static final String RECOVERIES = CARD + "/recoveries";
     private static final String INVESTIGATE = CARD + "/investigations";
     private static final String RESULT = "/api/v1/jobs/{jobId}/investigation";
@@ -110,7 +112,7 @@ class LocalApi {
                         .requestMatchers(HttpMethod.GET, RESULT).hasAnyRole("ANALYST", "AUDITOR")
                         .requestMatchers(HttpMethod.GET, APPROVAL).hasRole("CONTROLLER")
                         .requestMatchers(HttpMethod.POST, APPROVAL, REVIEW, RECOVERIES).hasRole("CONTROLLER")
-                        .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE, DASHBOARD)
+                        .requestMatchers(HttpMethod.GET, FINDINGS, CARD, EVIDENCE, DASHBOARD, OVERVIEW, BREAKDOWN)
                             .hasAnyRole("ANALYST", "CONTROLLER", "AUDITOR")
                         .anyRequest().denyAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(unauthorized)
@@ -214,6 +216,27 @@ class LocalApi {
         String[] periods = request.getParameterValues("period");
         Snapshot.require(periods != null && periods.length == 1 && request.getParameterMap().size() == 1, "PERIOD");
         return periods[0];
+    }
+
+    @GetMapping(OVERVIEW)
+    Reports.Overview overview(HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        var params = request.getParameterMap();
+        Snapshot.require(params.containsKey("period") && Set.of("period", "q", "status", "offset").containsAll(params.keySet())
+                && params.values().stream().allMatch(values -> values.length == 1), "QUERY");
+        String offset = Objects.toString(request.getParameter("offset"), "0");
+        Snapshot.require(offset.matches("[0-9]{1,9}"), "QUERY");
+        return new Reports(db, principal.getAttribute("identity")).overview(request.getParameter("period"),
+                Objects.toString(request.getParameter("q"), ""), Objects.toString(request.getParameter("status"), ""),
+                Integer.parseInt(offset));
+    }
+
+    @GetMapping(BREAKDOWN)
+    FindingReader.Breakdown breakdown(@PathVariable String findingId, HttpServletRequest request,
+            @AuthenticationPrincipal OAuth2AuthenticatedPrincipal principal) throws Exception {
+        var revisions = request.getParameterValues("revisionId");
+        Snapshot.require(revisions != null && revisions.length == 1 && request.getParameterMap().size() == 1, "QUERY");
+        return new FindingReader(db, principal.getAttribute("identity")).breakdown(findingId, revisions[0]);
     }
 
     @GetMapping(DASHBOARD)
