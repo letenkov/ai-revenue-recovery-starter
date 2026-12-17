@@ -55,6 +55,14 @@ function field(data: FormData, key: string) {
   return text
 }
 
+// IDs are opaque. A single-line input would silently remove pasted line breaks.
+function identifier(data: FormData, key: 'snapshotId' | 'paymentId' | 'allocationId') {
+  const value = String(data.get(key) ?? '')
+  if (/[\r\n\0]/.test(value)) throw Error('Введите ID без переносов строк и нулевых символов.')
+  if (!value.trim()) throw Error('Заполните все обязательные поля.')
+  return value
+}
+
 function reason() {
   return (
     <label>
@@ -242,7 +250,7 @@ export function Jobs({ role, api, period }: { role: Role; api: Api; period: stri
               setJob(undefined)
               const result = await api<Job>(
                 upload ? 'imports' : 'runs',
-                upload ? data : { period, snapshotId: field(data, 'snapshotId') },
+                upload ? data : { period, snapshotId: identifier(data, 'snapshotId') },
                 key.current,
               )
               key.current = crypto.randomUUID()
@@ -261,15 +269,17 @@ export function Jobs({ role, api, period }: { role: Role; api: Api; period: stri
                 />
               </label>
             ) : (
-              <label>
-                ID снимка
-                <input
+              <div className="id-field">
+                <label htmlFor="snapshotId">ID снимка</label>
+                <textarea
+                  id="snapshotId"
+                  rows={1}
                   name="snapshotId"
                   defaultValue="DEMO-2026-11"
                   required
                   onChange={() => (key.current = crypto.randomUUID())}
                 />
-              </label>
+              </div>
             )}
             <button>
               {upload ? 'Загрузить ZIP' : 'Запустить сверку'}
@@ -479,8 +489,8 @@ export function Detail({ item, role, api, done }: { item: Finding; role: Role; a
                   path + '/recoveries',
                   {
                     ...common,
-                    paymentId: field(data, 'paymentId'),
-                    allocationId: field(data, 'allocationId'),
+                    paymentId: identifier(data, 'paymentId'),
+                    allocationId: identifier(data, 'allocationId'),
                     amount: amount(value),
                   },
                   key.current,
@@ -502,11 +512,11 @@ export function Detail({ item, role, api, done }: { item: Finding; role: Role; a
                 <p>Сверьте платёж из нового снимка с делом и остатком подтверждённой суммы.</p>
                 <label>
                   ID платежа
-                  <input name="paymentId" required />
+                  <textarea rows={1} name="paymentId" required />
                 </label>
                 <label>
                   ID распределения
-                  <input name="allocationId" required />
+                  <textarea rows={1} name="allocationId" required />
                 </label>
               </>
             )}

@@ -23,9 +23,9 @@ a:hover { text-decoration: underline }
 input[type=file] { max-width: 100% }
 textarea { resize: vertical }
 :focus-visible { outline: 3px solid #28b999; outline-offset: 2px }
-fieldset,.stack,label,.panel,.empty { display: grid; gap: 18px; min-width: 0 }
+fieldset,.stack,label,.id-field,.panel,.empty { display: grid; gap: 18px; min-width: 0 }
 fieldset { border: 0; margin: 0; padding: 0 }
-label { gap: 7px; font-size: 14px; font-weight: 600 }
+label,.id-field { gap: 7px; font-size: 14px; font-weight: 600 }
 input,select,textarea { font-size: 15px; font-weight: 400 }
 [role=alert],.success { padding: 13px; border-radius: 9px; font-size: 14px; margin-block: 12px }
 [role=alert] { background: #fff0ef; color: #9f332b }

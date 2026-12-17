@@ -43,6 +43,34 @@ try {
     await seen('SUCCEEDED')
     await click('Выйти')
   }
+  // Inspect the outgoing JSON without creating extra jobs or allocations in the UAT ledger.
+  async function checkIds(path, button, fields) {
+    const requests = []
+    const intercept = async route => {
+      requests.push(route.request().postDataJSON())
+      await route.fulfill({ status: 422, json: { message: 'ID_CHECK_' + requests.length } })
+    }
+    await page.route(path, intercept)
+    for (const [index, value] of ['extra-1', ' extra-1 '].entries()) {
+      for (const label of Object.keys(fields)) await fill(label, value)
+      await click(button)
+      await page.getByRole('alert').filter({ hasText: 'ID_CHECK_' + (index + 1) }).waitFor()
+      for (const key of Object.values(fields)) assert.equal(requests[index][key], value)
+    }
+    for (const label of Object.keys(fields)) {
+      for (const [value, message] of [
+        ['   ', 'Заполните все обязательные поля.'],
+        ['extra\n-1', 'Введите ID без переносов строк и нулевых символов.'],
+      ]) {
+        await fill(label, value)
+        await click(button)
+        await seen(message)
+      }
+      await fill(label, 'extra-1')
+    }
+    assert.equal(requests.length, 2)
+    await page.unroute(path, intercept)
+  }
   const card = () => page.getByRole('button', { name: /C-A/ }).click()
   const metric = async (n, expected) =>
     assert.equal((await page.locator('.metric strong').nth(n).innerText()).replace(/\s/g, ''), expected)
@@ -102,6 +130,8 @@ try {
   console.log('PASS controller tariff, concurrent approval and new draft of approved version')
   await login('ANALYST')
   await click('Сверка')
+  await checkIds('**/api/v1/runs', 'Запустить сверку', { 'ID снимка': 'snapshotId' })
+  await fill('ID снимка', ids[0])
   await click('Запустить сверку')
   await seen('SUCCEEDED')
   await click('Сводка')
@@ -178,10 +208,14 @@ try {
   await upload('receipts')
   await login('CONTROLLER')
   await card()
-  await fill('ID платежа', 'extra-1')
-  await fill('ID распределения', 'part-1')
   await fill('Сумма, ₽', '60000.00')
   await fill('Основание', 'Оплата I-extra')
+  await checkIds('**/api/v1/findings/*/recoveries', 'Учесть поступление', {
+    'ID платежа': 'paymentId',
+    'ID распределения': 'allocationId',
+  })
+  await fill('ID платежа', 'extra-1')
+  await fill('ID распределения', 'part-1')
   await click('Учесть поступление')
   await page.locator('button.row .badge.PARTIALLY_RECOVERED').waitFor()
   assert.equal(await page.locator('button.row .badge').innerText(), 'Частично возвращено')

@@ -6,6 +6,7 @@ shellcheck -S error scripts/*.sh scripts/ci/*.sh
 python3 -m compileall -q scripts/*.py scripts/ci/*.py
 python3 scripts/ci/test_report.py
 python3 scripts/test_load_baseline.py
+python3 scripts/test_prepare_uat.py
 node --test scripts/test_backup.mjs
 npm ci --prefix scripts/ci --ignore-scripts --no-audit --no-fund
 node scripts/ci/contracts.mjs

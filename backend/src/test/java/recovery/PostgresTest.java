@@ -764,6 +764,48 @@ class PostgresTest {
         }
     }
 
+    @Test void opaquePaymentIdsKeepSeparateSourcesAndBalancesOnReplay() throws Exception {
+        try (var context = SpringApplication.run(Application.class,
+                "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
+            var db = context.getBean(DataSource.class);
+            var admin = new RecoveryService(db, new Identity(tenant, "loader", ADMIN));
+            var analyst = new RecoveryService(db, new Identity(tenant, "runner", ANALYST));
+            var user = new Identity(tenant, "controller", CONTROLLER);
+            var controller = new RecoveryService(db, user);
+            var reader = new FindingReader(db, user);
+            var batch = Snapshot.load(CoreTest.ROOT, "DEMO");
+            String quote = decode(batch.files().get("contracts/C-A.md"));
+            writeBatch(batch, " original ");
+            admin.importBatch(dir);
+            controller.approve(" original ", "C-A", "C-A-V1", quote, "checked");
+            analyst.reconcile(" original ");
+            var item = reader.list("2026-11").items().getFirst();
+            String id = item.id().toString();
+            new FindingReview(FindingReview.Decision.CONFIRM, 0, new BigDecimal("100.00"), "verified").apply(db, user, id);
+            CoreTest.change(batch.files(), "payments.csv", decode(batch.files().get("payments.csv")).stripTrailing()
+                    + "\nextra,I-A,30.00,2026-12-15\n extra ,I-A,40.00,2026-12-15\n");
+            writeBatch(batch, "receipts");
+            admin.importBatch(dir);
+
+            var first = new PaymentRecovery("extra", "one", new BigDecimal("30.00"), 1, "checked");
+            var second = new PaymentRecovery(" extra ", " one ", new BigDecimal("40.00"), 2, "checked");
+            first.apply(db, user, id, "first");
+            second.apply(db, user, id, "second");
+            first.apply(db, user, id, "first");
+            second.apply(db, user, id, "second");
+            assertEquals("2", scalar(db, """
+                    select count(*) from recovery_allocation where tenant=? and snapshot_id='receipts' and
+                    ((payment_id='extra' and allocation_id='one' and payment_row=4 and amount=30.00)
+                    or (payment_id=' extra ' and allocation_id=' one ' and payment_row=5 and amount=40.00))
+                    """));
+            for (String payment : java.util.List.of("extra", " extra ")) {
+                var over = new PaymentRecovery(payment, "over", new BigDecimal("0.01"), 3, "checked");
+                assertEquals("PAYMENT_LIMIT", assertThrows(Csv.Invalid.class,
+                        () -> over.apply(db, user, id, "over")).code);
+            }
+        }
+    }
+
     @Test void parallelAllocationsAndRevisedConfirmationRespectCaseBalance() throws Exception {
         try (var context = SpringApplication.run(Application.class,
                 "--spring.datasource.url=" + System.getenv("RR_TEST_DB_URL"))) {
