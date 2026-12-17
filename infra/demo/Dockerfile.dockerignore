@@ -1,0 +1,11 @@
+**
+!backend/.mvn/**
+!backend/mvnw
+!backend/pom.xml
+!backend/src/main/**
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/src/**
+!infra/demo/*.sh

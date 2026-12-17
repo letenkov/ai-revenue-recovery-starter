@@ -1,0 +1,85 @@
+name: rr-demo
+x-app: &app
+  build:
+    context: .
+    dockerfile: infra/demo/Dockerfile
+
+services:
+  init:
+    <<: *app
+    user: "0:0"
+    entrypoint: ["sh", "/demo/init.sh"]
+    volumes:
+      - operator:/private
+      - database:/database
+      - migration:/migration
+      - runtime:/runtime
+
+  postgres:
+    build: ./infra/postgres
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      DB_USER: app
+      DB_NAME: revenue_recovery
+      POSTGRES_PASSWORD_FILE: /credentials/postgres
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        DB_PASSWORD=$$(cat /credentials/runtime)
+        MIGRATOR_PASSWORD=$$(cat /credentials/migrator)
+        export DB_PASSWORD MIGRATOR_PASSWORD
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - database:/credentials:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "revenue_recovery"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    volumes:
+      - migration:/credentials:ro
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/revenue_recovery
+      DB_USER: rr_migrator
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    volumes:
+      - runtime:/credentials:ro
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/revenue_recovery
+      DB_USER: app
+      SERVER_SSL_KEY_STORE: file:/credentials/server.p12
+      SPRING_WEB_RESOURCES_STATIC_LOCATIONS: file:/ui/
+    ports:
+      - "127.0.0.1:${RR_DEMO_PORT:-18440}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -kfsS https://127.0.0.1:8080/index.html >/dev/null &&
+          test "$$(curl -ksS -o /dev/null -w '%{http_code}' https://127.0.0.1:8080/api/v1/dashboard?period=2026-11)" = 401
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  operator:
+  database:
+  migration:
+  runtime:
+  pgdata:
