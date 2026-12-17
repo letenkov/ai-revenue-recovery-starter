@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 actionlint .github/workflows/ci.yml
-shellcheck -S error scripts/*.sh scripts/ci/*.sh
+shellcheck -S error scripts/*.sh scripts/ci/*.sh infra/demo/*.sh
 python3 -m compileall -q scripts/*.py scripts/ci/*.py
 python3 scripts/ci/test_report.py
 python3 scripts/test_load_baseline.py

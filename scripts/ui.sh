@@ -3,13 +3,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
-mkdir -p .rr-local/build
+mode=${1:-up}
+case "$mode" in compose-demo|compose-token) ;; *) mkdir -p .rr-local/build ;; esac
 export DB_USER=app DB_NAME=revenue_recovery DB_PORT=0
 RR_UID=$(id -u)
 RR_GID=$(id -g)
 export RR_UID RR_GID
 image=maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e
 compose() {
+  if [ "$mode" = compose-demo ] || [ "$mode" = compose-token ]; then
+    docker compose -f compose.demo.yaml "$@"
+    return
+  fi
   docker compose --env-file .rr-local/demo.env -p "${RR_UI_PROJECT:-rr-local-ui}" -f compose.yaml -f compose.ui.yaml "$@"
 }
 prepare() {
@@ -58,7 +63,22 @@ build() {
   mv .rr-local/build/app.jar .rr-local/app.jar
 }
 unset DB_PASSWORD POSTGRES_PASSWORD MIGRATOR_PASSWORD RR_API_IDENTITIES RR_TLS_PASSWORD
-case "${1:-up}" in
+case "$mode" in
+  compose-demo|compose-token)
+    for service in postgres web; do
+      if [ "$(compose ps --format '{{.Health}}' "$service")" != healthy ]; then
+        echo "Стенд не готов ($service). Выполните docker compose -f compose.demo.yaml up -d --build --wait" >&2
+        exit 1
+      fi
+    done ;;
+esac
+case "$mode" in
+  compose-token)
+    role=${2:-ANALYST}
+    case "$role" in
+      ADMIN|CONTROLLER|ANALYST|AUDITOR) compose run --rm --no-deps -T --entrypoint cat init "/private/current/$role" ;;
+      *) echo "Укажите ADMIN, CONTROLLER, ANALYST или AUDITOR" >&2; exit 2 ;;
+    esac ;;
   up)
     prepare
     build
@@ -71,7 +91,7 @@ case "${1:-up}" in
     echo "Web startup failed" >&2
     exit 1 ;;
   down) compose down ;;
-  demo)
+  demo|compose-demo)
     # Seed only the synthetic C-A example. Do not review the resulting finding.
     demo_cli() {
       role=$1
@@ -93,5 +113,5 @@ case "${1:-up}" in
   inspect|draft|extract)
     compose exec -T -e RR_TENANT=DEMO -e RR_ACTOR=demo-controller -e RR_ROLE=CONTROLLER \
       -e LOGGING_LEVEL_ROOT=OFF web java -jar /app.jar "$@" ;;
-  *) echo "Usage: $0 up|down|demo|demo-more|inspect ...|draft ...|extract ...|tools findingId revisionId" >&2; exit 2 ;;
+  *) echo "Usage: $0 up|down|demo|compose-demo|compose-token [ROLE]|demo-more|inspect ...|draft ...|extract ...|tools findingId revisionId" >&2; exit 2 ;;
 esac
